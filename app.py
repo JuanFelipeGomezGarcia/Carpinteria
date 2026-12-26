@@ -1,4 +1,4 @@
-"""Aplicación local Streamlit para organizar y auditar contratos escolares (individual y en lote)."""
+"""Aplicación local Streamlit para organizar y auditar contratos escolares (individual, lote e historial)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from core.config_manager import load_catalog, load_config, save_config
+from core.history_manager import cargar_historial, limpiar_historial
 from core.ollama_fallback import verificar_conexion_ollama
 from core.pipeline import organizar_contrato
 from core.scanner import (
@@ -17,7 +18,6 @@ from core.scanner import (
     listar_instituciones,
     listar_vigencias,
     obtener_carpeta_contrato,
-    tiene_respaldo_originales,
 )
 from core.validator import ContractReport
 
@@ -56,15 +56,15 @@ def _mostrar_reporte(report: ContractReport) -> None:
     for adv in report.advertencias_generales:
         st.warning(f"⚠️ **Aviso:** {adv}")
 
-    total_docs = len(report.documentos_auditoria)
-    completos = len(report.documentos_ok)
+    total_ob = len(report.documentos_obligatorios)
+    completos_ob = len(report.documentos_ok)
     faltantes = len(report.documentos_faltantes)
     alertas_pags = len(report.documentos_con_alerta_paginas)
     alertas_firmas = len(report.alertas_firmas)
     total_ollama = report.llamadas_ollama_clasificacion + report.llamadas_ollama_firmas
 
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Cumplen todo", f"{completos}/{total_docs}")
+    c1.metric("Obligatorios OK", f"{completos_ob}/{total_ob}")
     c2.metric("Docs faltantes", faltantes)
     c3.metric("Alertas páginas", alertas_pags)
     c4.metric("Alertas firmas", alertas_firmas)
@@ -73,28 +73,34 @@ def _mostrar_reporte(report: ContractReport) -> None:
 
     if faltantes == 0 and alertas_pags == 0 and alertas_firmas == 0:
         st.success(
-            "¡Excelente! Los 13 documentos cumplen con todo: completos, ordenados, todas sus hojas y todas sus firmas."
+            "¡Excelente! Todos los documentos obligatorios (y opcionales incluidos) cumplen con todo: completos, ordenados, todas sus hojas y todas sus firmas."
         )
     else:
         st.info(
-            f"Todos los documentos encontrados se organizaron y renombraron en la carpeta. "
+            f"Todos los documentos encontrados se organizaron y renombraron respetando su numeración. "
             f"Revisa abajo las novedades: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas."
         )
 
-    # 1. Checklist principal de los 13 documentos
-    st.markdown("### ✅ Checklist de los 13 documentos")
+    # 1. Checklist principal (13 obligatorios + #14 opcional)
+    st.markdown("### ✅ Checklist de documentos (1–13 obligatorios · #14 opcional)")
     filas = []
     for d in report.documentos_auditoria:
-        check = "✅" if d.cumple_todo else "❌"
         archivos_col = (
             ", ".join(d.archivos_generados) if d.archivos_generados else d.nombre_archivo
         )
 
-        if not d.encontrado:
+        if not d.encontrado and not d.obligatorio:
+            check = "➖"
+            hojas_txt = "Opcional"
+            firmas_txt = "—"
+            obs = "Opcional (no vino en este contrato)"
+        elif not d.encontrado:
+            check = "❌"
             hojas_txt = "❌ Faltante"
             firmas_txt = "—"
-            obs = "No se encontró en los archivos"
+            obs = "No se encontró (se respeta el número)"
         else:
+            check = "✅" if d.cumple_todo else "❌"
             hojas_txt = (
                 f"✅ {d.paginas_encontradas} pág."
                 if not d.alerta_paginas and not d.secciones_faltantes
@@ -116,6 +122,8 @@ def _mostrar_reporte(report: ContractReport) -> None:
                 firmas_txt = "No requiere"
 
             partes_obs = []
+            if not d.obligatorio:
+                partes_obs.append("Opcional incluido")
             if d.paginas_rotadas:
                 partes_obs.append(f"{d.paginas_rotadas} pág. enderezada(s)")
             if d.alerta_paginas:
@@ -151,7 +159,7 @@ def _mostrar_reporte(report: ContractReport) -> None:
 
     # 2. Alertas detalladas de faltantes, páginas y firmas con recorte visual
     if report.documentos_faltantes:
-        st.markdown("### ❌ Documentos faltantes")
+        st.markdown("### ❌ Documentos obligatorios faltantes")
         for d in report.documentos_faltantes:
             st.error(f"**{d.nombre_archivo}** — {d.nombre}")
 
@@ -237,16 +245,15 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
     archivos_actuales = listar_archivos_entrada_en_carpeta(carpeta_contrato)
     n_pdfs = sum(1 for a in archivos_actuales if not es_archivo_imagen(a))
     n_fotos = sum(1 for a in archivos_actuales if es_archivo_imagen(a))
-    ya_tiene_orig = tiene_respaldo_originales(carpeta_contrato)
 
     with st.container(border=True):
         info_c1, info_c2 = st.columns([3, 1])
         with info_c1:
             st.markdown(f"**Carpeta seleccionada:** `{carpeta_contrato}`")
-            resumen_arch = f"PDFs: **{n_pdfs}**" + (f" · Fotos: **{n_fotos}**" if n_fotos else "")
+            resumen_arch = f"PDFs en carpeta: **{n_pdfs}**" + (f" · Fotos: **{n_fotos}**" if n_fotos else "")
             st.write(
-                resumen_arch
-                + (" · ✅ Tiene respaldo en `_originales`" if ya_tiene_orig else " · Se creará respaldo automático en `_originales`")
+                f"{resumen_arch} · Puedes organizar esta carpeta cuántas veces necesites "
+                "(solo toma los archivos actuales, ignorando subcarpetas)."
             )
         with info_c2:
             if st.button("📁 Abrir carpeta", use_container_width=True, key="ind_abrir"):
@@ -258,27 +265,15 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
                     icono = "🖼️" if es_archivo_imagen(p) else "📄"
                     st.text(f"{icono} {p.name}")
 
-    btn_col1, btn_col2 = st.columns([2, 1])
-    ejecutar_normal = False
-    ejecutar_desde_orig = False
+    ejecutar = st.button(
+        "🚀 Organizar y revisar contrato",
+        type="primary",
+        use_container_width=True,
+        disabled=(len(archivos_actuales) == 0),
+        key="ind_btn_go",
+    )
 
-    with btn_col1:
-        ejecutar_normal = st.button(
-            "🚀 Organizar y revisar contrato",
-            type="primary",
-            use_container_width=True,
-            disabled=(len(archivos_actuales) == 0 and not ya_tiene_orig),
-            key="ind_btn_go",
-        )
-    with btn_col2:
-        if ya_tiene_orig:
-            ejecutar_desde_orig = st.button(
-                "🔄 Reprocesar desde _originales",
-                use_container_width=True,
-                key="ind_btn_reproc",
-            )
-
-    if ejecutar_normal or ejecutar_desde_orig:
+    if ejecutar:
         barra = st.progress(0.0, text="Iniciando...")
 
         def _actualizar_progreso(valor: float, texto: str) -> None:
@@ -289,7 +284,6 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
                 carpeta_contrato=carpeta_contrato,
                 config=config,
                 catalogo=catalogo,
-                usar_originales=ejecutar_desde_orig,
                 colegio_esperado=colegio_sel,
                 vigencia_esperada=vigencia_sel,
                 contrato_esperado=contrato_sel,
@@ -309,17 +303,16 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
 
 def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalogo: dict) -> None:
     st.caption(
-        "Selecciona los contratos que quieras (incluso de distintos colegios o vigencias), "
-        "añádelos a la lista y al final presiona **Organizar lote completo**."
+        "Ve añadiendo a la lista los contratos que quieras organizar (de cualquier colegio o vigencia, "
+        "incluso si ya los organizaste antes cuando faltaban documentos) y presiona **Organizar lote completo**."
     )
 
     if "cola_lote" not in st.session_state:
-        st.session_state["cola_lote"] = []  # list[dict] con colegio, vigencia, contrato, ruta
+        st.session_state["cola_lote"] = []
 
     cola: list[dict] = st.session_state["cola_lote"]
     rutas_en_cola = {item["ruta"] for item in cola}
 
-    # --- Selector para ir añadiendo contratos a la lista ---
     with st.container(border=True):
         st.markdown("#### ➕ Añadir contratos al lote")
         c1, c2, c3 = st.columns(3)
@@ -359,8 +352,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                     st.info(f"'{colegio_sel} / {vigencia_sel} / {contrato_sel}' ya está en la lista.")
                 else:
                     n_arch = len(listar_archivos_entrada_en_carpeta(carp))
-                    tiene_orig = tiene_respaldo_originales(carp)
-                    if n_arch == 0 and not tiene_orig:
+                    if n_arch == 0:
                         st.warning(f"'{contrato_sel}' no tiene archivos PDF ni fotos para procesar.")
                     else:
                         cola.append(
@@ -375,17 +367,15 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
 
         with b2:
             if st.button(
-                "➕ Añadir todos los pendientes de este colegio/vigencia",
+                "➕ Añadir todos los de este colegio/vigencia",
                 use_container_width=True,
                 disabled=not (colegio_sel and vigencia_sel and contratos),
-                key="lote_btn_add_all_pending",
+                key="lote_btn_add_all",
             ):
                 agregados = 0
                 for nom in contratos:
                     carp = obtener_carpeta_contrato(ruta_raiz, colegio_sel, vigencia_sel, nom)
                     if not carp or str(carp) in rutas_en_cola:
-                        continue
-                    if tiene_respaldo_originales(carp):
                         continue
                     if not listar_archivos_entrada_en_carpeta(carp):
                         continue
@@ -402,9 +392,8 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 if agregados > 0:
                     st.rerun()
                 else:
-                    st.info("No había contratos pendientes nuevos para añadir en este colegio y vigencia.")
+                    st.info("No había contratos nuevos con archivos para añadir en este colegio y vigencia.")
 
-    # --- Lista actual del lote ---
     st.markdown(f"#### 📋 Lista del lote ({len(cola)} contrato(s))")
     if not cola:
         st.info("Aún no has añadido contratos a la lista. Selecciónalos arriba y haz clic en **➕ Añadir este contrato a la lista**.")
@@ -412,25 +401,17 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
         for idx, item in enumerate(cola):
             carp = Path(item["ruta"])
             n_arch = len(listar_archivos_entrada_en_carpeta(carp))
-            tiene_orig = tiene_respaldo_originales(carp)
-            estado_orig = " · ✅ con `_originales`" if tiene_orig else " · pendiente"
 
             row_c1, row_c2 = st.columns([6, 1])
             with row_c1:
                 st.markdown(
                     f"**{idx + 1}.** `{item['colegio']}` → `{item['vigencia']}` → **{item['contrato']}** "
-                    f"({n_arch} archivo(s){estado_orig})"
+                    f"({n_arch} archivo(s) en carpeta)"
                 )
             with row_c2:
                 if st.button("🗑️ Quitar", key=f"lote_rm_{idx}", use_container_width=True):
                     cola.pop(idx)
                     st.rerun()
-
-        reproc_lote = st.checkbox(
-            "Si un contrato de la lista ya tiene `_originales`, reprocesar desde `_originales`",
-            value=True,
-            key="lote_reproc",
-        )
 
         act1, act2 = st.columns([3, 1])
         with act1:
@@ -454,7 +435,6 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
             for idx, item in enumerate(cola, start=1):
                 etiqueta = f"{item['colegio']} / {item['vigencia']} / {item['contrato']}"
                 carp = Path(item["ruta"])
-                tiene_orig = tiene_respaldo_originales(carp)
 
                 barra_global.progress(
                     (idx - 1) / total_lote,
@@ -468,7 +448,6 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                     carpeta_contrato=carp,
                     config=config,
                     catalogo=catalogo,
-                    usar_originales=(reproc_lote and tiene_orig),
                     colegio_esperado=item["colegio"],
                     vigencia_esperada=item["vigencia"],
                     contrato_esperado=item["contrato"],
@@ -493,7 +472,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 novedades = "; ".join(rep.errores)
             else:
                 ok_n = len(rep.documentos_ok)
-                tot_n = len(rep.documentos_auditoria)
+                tot_n = len(rep.documentos_obligatorios)
                 warns = []
                 vc = rep.validacion_contexto
                 if vc.warning_colegio:
@@ -517,7 +496,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 {
                     "Contrato": etiqueta,
                     "Estado": estado,
-                    "Checklist": checklist_txt,
+                    "Obligatorios": checklist_txt,
                     "Tiempo": f"{rep.duracion_segundos:.1f}s",
                     "Novedades": novedades,
                 }
@@ -535,6 +514,37 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
             if etq == sel_detalle:
                 _mostrar_reporte(rep)
                 break
+
+
+def _render_tab_historial() -> None:
+    st.caption(
+        "Registro informativo de las últimas ejecuciones. Esto no bloquea ni cambia el estado de ninguna carpeta: "
+        "siempre puedes volver a organizar cualquier contrato cuando lleguen más documentos."
+    )
+    entradas = cargar_historial()
+    if not entradas:
+        st.info("Todavía no hay ejecuciones registradas en el historial.")
+        return
+
+    filas = [
+        {
+            "Fecha": e.get("fecha", ""),
+            "Colegio": e.get("colegio", ""),
+            "Vigencia": e.get("vigencia", ""),
+            "Contrato": e.get("contrato", ""),
+            "Estado": e.get("estado", ""),
+            "Obligatorios": e.get("checklist", ""),
+            "Doc 14": e.get("doc_14", "No"),
+            "Tiempo": f"{e.get('duracion_s', 0)}s",
+            "Novedades": e.get("novedades", ""),
+        }
+        for e in entradas
+    ]
+    st.dataframe(filas, use_container_width=True, hide_index=True)
+
+    if st.button("🧹 Limpiar historial", key="hist_btn_clear"):
+        limpiar_historial()
+        st.rerun()
 
 
 def main() -> None:
@@ -608,11 +618,15 @@ def main() -> None:
         st.info(f"No se encontraron carpetas de colegios dentro de `{ruta_raiz}`.")
         return
 
-    tab_ind, tab_lote = st.tabs(["📄 Un contrato", "📚 Varios contratos (en lote)"])
+    tab_ind, tab_lote, tab_hist = st.tabs(
+        ["📄 Un contrato", "📚 Varios contratos (en lote)", "🕒 Historial"]
+    )
     with tab_ind:
         _render_tab_individual(ruta_raiz, colegios, config, catalogo)
     with tab_lote:
         _render_tab_lote(ruta_raiz, colegios, config, catalogo)
+    with tab_hist:
+        _render_tab_historial()
 
 
 if __name__ == "__main__":

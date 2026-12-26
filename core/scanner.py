@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 import pymupdf as fitz
@@ -152,36 +153,36 @@ def preparar_entrada_y_respaldo(
     usar_originales: bool = False,
 ) -> tuple[list[Path], Path, list[str]]:
     """
-    Verifica accesibilidad (contraseñas/daños), garantiza respaldo seguro en `_originales/`
-    y devuelve (lista_archivos_a_procesar, dir_originales, lista_errores_bloqueantes).
-    Acepta tanto PDFs como fotos sueltas (.jpg, .jpeg, .png, etc.).
+    Lee SIEMPRE únicamente los archivos (PDFs y fotos) directamente dentro de `carpeta_contrato`,
+    ignorando por completo cualquier subcarpeta (incluida `_originales/`).
+
+    Permite ejecutar el proceso cuántas veces quiera la usuaria (por ejemplo, primero cuando
+    llegan los documentos iniciales y días después cuando agrega los documentos finales):
+    1. Verifica que ningún PDF actual tenga contraseña o esté dañado ANTES de tocar nada.
+    2. Guarda una copia intacta con marca de tiempo en `_originales/respaldo_YYYYMMDD_HHMMSS/`.
+    3. Devuelve las rutas desde ese respaldo recién creado para procesarlas sin conflicto al
+       reescribir los PDFs ordenados en la carpeta principal del contrato.
     """
+    _ = usar_originales  # Conservado solo por compatibilidad de firma
     dir_originales = carpeta_contrato / CARPETA_ORIGINALES
 
-    archivos_originales = listar_archivos_entrada_en_carpeta(dir_originales) if dir_originales.exists() else []
-    if usar_originales and archivos_originales:
-        errores = verificar_archivos_accesibles(archivos_originales)
-        return ([] if errores else archivos_originales), dir_originales, errores
-
     archivos_actuales = listar_archivos_entrada_en_carpeta(carpeta_contrato)
-    if not archivos_actuales and archivos_originales:
-        errores = verificar_archivos_accesibles(archivos_originales)
-        return ([] if errores else archivos_originales), dir_originales, errores
+    if not archivos_actuales:
+        return [], dir_originales, []
 
     # Verificar contraseñas o PDFs dañados ANTES de respaldar o modificar la carpeta
     errores = verificar_archivos_accesibles(archivos_actuales)
     if errores:
         return [], dir_originales, errores
 
-    dir_originales.mkdir(exist_ok=True)
-    nombres_respaldados = {p.name.lower() for p in archivos_originales}
-    for arch in archivos_actuales:
-        if arch.name.lower() not in nombres_respaldados:
-            shutil.copy2(arch, dir_originales / arch.name)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+    dir_lote_respaldo = dir_originales / f"respaldo_{stamp}"
+    dir_lote_respaldo.mkdir(parents=True, exist_ok=True)
 
     para_procesar: list[Path] = []
     for arch in archivos_actuales:
-        en_orig = dir_originales / arch.name
-        para_procesar.append(en_orig if en_orig.exists() else arch)
+        copia = dir_lote_respaldo / arch.name
+        shutil.copy2(arch, copia)
+        para_procesar.append(copia)
 
-    return para_procesar, dir_originales, []
+    return para_procesar, dir_lote_respaldo, []

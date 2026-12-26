@@ -15,6 +15,7 @@ from core.classifier import (
     dividir_instancias_multiples,
     ordenar_paginas_documento,
 )
+from core.history_manager import registrar_en_historial
 from core.ollama_fallback import (
     clasificar_pagina_con_ollama,
     verificar_conexion_ollama,
@@ -276,5 +277,40 @@ def organizar_contrato(
     )
 
     guardar_reportes(carpeta_contrato, report)
+
+    # Registrar en historial ligero local (meramente informativo, no cambia estado de carpetas)
+    try:
+        tot_ob = len(report.documentos_obligatorios)
+        ok_ob = len(report.documentos_ok)
+        tiene_14 = any(d.numero == 14 and d.encontrado for d in report.documentos_auditoria)
+        novs: list[str] = []
+        if validacion_ctx.warning_colegio:
+            novs.append("Colegio no coincide")
+        if validacion_ctx.warning_vigencia:
+            novs.append("Vigencia no coincide")
+        if validacion_ctx.warning_contrato:
+            novs.append("N° contrato no coincide/mezclado")
+        if report.documentos_faltantes:
+            novs.append(f"{len(report.documentos_faltantes)} faltante(s)")
+        if report.documentos_con_alerta_paginas:
+            novs.append(f"{len(report.documentos_con_alerta_paginas)} alerta(s) págs")
+        if report.alertas_firmas:
+            novs.append(f"{len(report.alertas_firmas)} alerta(s) firmas")
+        estado_hist = "✅ Completo" if (ok_ob == tot_ob and not novs) else "⚠️ Con novedades"
+        registrar_en_historial(
+            fecha=report.fecha_proceso,
+            colegio=validacion_ctx.colegio_esperado or "",
+            vigencia=validacion_ctx.vigencia_esperada or "",
+            contrato=contrato_esperado or carpeta_contrato.name,
+            carpeta=str(carpeta_contrato),
+            estado=estado_hist,
+            resumen_checklist=f"{ok_ob}/{tot_ob}",
+            tiene_doc_14=tiene_14,
+            novedades=" | ".join(novs) if novs else "Sin novedades",
+            duracion_segundos=report.duracion_segundos,
+        )
+    except Exception:
+        pass
+
     notificar(1.0, "¡Proceso completado!")
     return report

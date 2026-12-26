@@ -1,6 +1,6 @@
 ---
 name: organizar-contratos-colegios
-description: Clasifica, endereza, separa, renombra y audita expedientes contractuales de instituciones educativas (13 documentos numerados + soporte de múltiples egresos + Otros documentos.pdf) usando OCR local, OpenCV y respaldo selectivo con Ollama.
+description: Clasifica, endereza, separa, renombra y audita expedientes contractuales de instituciones educativas (13 documentos obligatorios + #14 opcional Liberación de saldos + soporte de múltiples egresos + Otros documentos.pdf) usando OCR local, OpenCV y respaldo selectivo con Ollama.
 ---
 
 # Skill: Organizador y Auditor de Contratos Escolares
@@ -28,7 +28,8 @@ Esta skill define las reglas exactas de clasificación, ordenamiento de páginas
 | 11 | `11 Egreso.pdf` | `11 Egreso 1.pdf`, `11 Egreso 2.pdf`, ... | `COMPROBANTE DE EGRESO` | 1 c/u | Rector / Rectora + Pagadora / Pagador + Contratista |
 | 12 | `12 Acta liquidacion.pdf` | — | `ACTA DE LIQUIDACION DEL CONTRATO` | 3 (Datos → `ACUERDAN`/Cláusulas 1–5 → Cláusula 6) | Rector / Rectora + Contratista |
 | 13 | `13 Certificación publicación.pdf` | — | `CERTIFICADO DE PUBLICACION DEL PROCESO CONTRACTUAL` | 1 | Pagadora / Pagador |
-| — | `Otros documentos.pdf` | Todos agrupados en 1 solo PDF | Todo lo que no sea 1–13 (ej. `CDT / Disponibilidad de Tesorería`, `Certificado de Inhabilidades`, RUT, facturas, seguridad social, cotizaciones, etc.) | Variable | Informativo |
+| 14 | `14 Liberacion de saldos.pdf` *(opcional)* | — | `COMPROBANTE DE LIBERACIÓN DE SALDOS` | 1–2 (`PAGOS REALIZADOS` → `SALDO A LIBERAR`) | Rector / Rectora + Contratista |
+| — | `Otros documentos.pdf` | Todos agrupados en 1 solo PDF | Todo lo que no sea 1–14 (ej. `CDT / Disponibilidad de Tesorería`, `Certificado de Inhabilidades`, RUT, facturas, seguridad social, cotizaciones, etc.) | Variable | Informativo |
 
 ## 2. Reglas clave de negocio
 
@@ -46,8 +47,12 @@ Esta skill define las reglas exactas de clasificación, ordenamiento de páginas
    - Si algún PDF está protegido con contraseña o dañado, el proceso se detiene sin modificar la carpeta y muestra una alerta clara indicando que no se pudo acceder.
    - Si el colegio envió fotos sueltas (`.jpg`, `.jpeg`, `.png`, etc.), se procesan igual que páginas de PDF (se enderezan, clasifican, auditan y exportan dentro de su PDF final).
    - Las hojas **estrictamente 100% en blanco** (típicas de escáner doble cara) se omiten automáticamente y se informa en el resumen.
-4. **Siempre ordenar aunque falten hojas o firmas:**
-   - Aunque a un documento le falten páginas o firmas, igualmente se endereza, ordena y guarda con su nombre oficial, reportando claramente lo que falta en el checklist.
+4. **Re-ejecución libre sin estados bloqueantes y respeto estricto de numeración:**
+   - Las carpetas de contrato **no cambian de estado** (no se marcan como "hechas" ni se ocultan). La usuaria puede organizar la misma carpeta las veces que quiera (por ejemplo, primero cuando llegan los documentos iniciales y luego otra vez cuando llegan los finales).
+   - En cada ejecución se leen **únicamente los archivos directamente dentro de la carpeta del contrato**, ignorando todas las subcarpetas (incluyendo `_originales/`), y se guarda una copia de seguridad con fecha y hora dentro de `_originales/respaldo_.../`.
+   - Si falta algún documento obligatorio, solo se reporta en el resumen; **nunca se corre la numeración** de los demás documentos.
+   - El documento **#14 (`14 Liberacion de saldos.pdf`) es opcional**: si no viene no genera error, y si viene se organiza, renombra y auditan sus hojas y firmas.
+   - Se mantiene un **historial ligero local** (`historial.json`) meramente informativo.
 5. **Checklist final de los 13 documentos y modo en lote:**
    - El resumen siempre muestra el listado completo del 1 al 13 con un **check (✅)** únicamente si el documento cumple con todo (presente, todas las hojas/secciones y todas las firmas válidas), y una alerta clara (❌ / ⚠️) si falta el documento, alguna página o alguna firma.
    - La app soporta procesar **un contrato** o **varios contratos en lote** con tablero resumen.

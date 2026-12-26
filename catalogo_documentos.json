@@ -780,6 +780,59 @@
           "en_pagina": "ultima"
         }
       ]
+    },
+    {
+      "numero": 14,
+      "id": "liberacion_saldos",
+      "nombre": "Comprobante de liberación de saldos",
+      "nombre_archivo": "14 Liberacion de saldos.pdf",
+      "obligatorio": false,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 3,
+      "patrones_titulo": [
+        "COMPROBANTE\\s+DE\\s+LIBERACION\\s+DE\\s+SALDOS",
+        "LIBERACION\\s+DE\\s+SALDOS"
+      ],
+      "palabras_clave": [
+        "COMPROBANTE DE LIBERACION DE SALDOS",
+        "SALDO A LIBERAR",
+        "SE AUTORIZA LIBERAR DEL CONTRATO",
+        "SALDO ES SUSCEPTIBLE DE SER LIBERADO",
+        "PAGOS REALIZADOS"
+      ],
+      "palabras_excluyentes": [
+        "ACTA DE LIQUIDACION",
+        "COMPROBANTE DE EGRESO",
+        "INFORME DE SUPERVISION"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Datos del contrato y pagos realizados",
+          "obligatoria": true,
+          "patrones": ["DATOS\\s+DEL\\s+CONTRATO", "PAGOS\\s+REALIZADOS", "AUTORIZA\\s+LIBERAR"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Saldo a liberar y cierre",
+          "obligatoria": true,
+          "patrones": ["SALDO\\s+A\\s+LIBERAR", "EXPEDIDO\\s+A\\s+LOS", "DIAS\\s+DEL\\s+MES\\s+DE"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "CONTRATISTA",
+          "etiquetas": ["CONTRATISTA"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
     }
   ]
 }

@@ -47,13 +47,14 @@ class ContextValidation:
 
 @dataclass
 class DocumentAudit:
-    """Estado de auditoría de uno de los 13 documentos oficiales (soporta múltiples instancias en #9, #10 y #11)."""
+    """Estado de auditoría de un documento oficial (1..13 obligatorios + #14 opcional)."""
 
     numero: int
     doc_id: str
     nombre: str
     nombre_archivo: str
     encontrado: bool
+    obligatorio: bool = True
     paginas_encontradas: int = 0
     paginas_esperadas_min: int = 1
     paginas_esperadas_max: int = 1
@@ -68,7 +69,7 @@ class DocumentAudit:
     @property
     def tiene_problemas(self) -> bool:
         if not self.encontrado:
-            return True
+            return self.obligatorio
         if self.alerta_paginas or self.secciones_faltantes:
             return True
         if any(f.estado != "FIRMADO" for f in self.firmas):
@@ -77,13 +78,13 @@ class DocumentAudit:
 
     @property
     def cumple_todo(self) -> bool:
-        """Check verde: presente + todas las hojas/secciones + todas las firmas válidas."""
-        return not self.tiene_problemas
+        """Check verde: encontrado + todas las hojas/secciones + todas las firmas válidas."""
+        return self.encontrado and not self.tiene_problemas
 
     @property
     def resumen_estado_corto(self) -> str:
         if not self.encontrado:
-            return "Falta el documento"
+            return "Falta el documento" if self.obligatorio else "Opcional (no incluido)"
         problemas: list[str] = []
         if self.alerta_paginas:
             problemas.append(self.alerta_paginas)
@@ -126,8 +127,16 @@ class ContractReport:
     resumen_json_path: str | None = None
 
     @property
+    def documentos_obligatorios(self) -> list[DocumentAudit]:
+        return [d for d in self.documentos_auditoria if d.obligatorio]
+
+    @property
+    def documentos_opcionales(self) -> list[DocumentAudit]:
+        return [d for d in self.documentos_auditoria if not d.obligatorio]
+
+    @property
     def documentos_faltantes(self) -> list[DocumentAudit]:
-        return [d for d in self.documentos_auditoria if not d.encontrado]
+        return [d for d in self.documentos_auditoria if d.obligatorio and not d.encontrado]
 
     @property
     def documentos_con_alerta_paginas(self) -> list[DocumentAudit]:
@@ -147,7 +156,7 @@ class ContractReport:
 
     @property
     def documentos_ok(self) -> list[DocumentAudit]:
-        return [d for d in self.documentos_auditoria if d.cumple_todo]
+        return [d for d in self.documentos_auditoria if d.obligatorio and d.cumple_todo]
 
 
 def inferir_colegio_y_vigencia(carpeta_contrato: Path) -> tuple[str | None, str | None]:
@@ -303,11 +312,16 @@ def validar_contexto_contrato(
         norm_full = normalize_text(p.full_text)
 
         # Títulos de documentos numerados con el número del contrato (ej. CONTRATO N° 014 DE 2026, CDP N° 014 DE 2026)
-        es_titulo_pago = any(
+        es_titulo_consecutivo_propio = any(
             kw in comp_title
-            for kw in ("ORDENDEPAGO", "COMPROBANTEDEEGRESO", "RECIBIDOASATISFACCION")
+            for kw in (
+                "ORDENDEPAGO",
+                "COMPROBANTEDEEGRESO",
+                "RECIBIDOASATISFACCION",
+                "LIBERACIONDESALDOS",
+            )
         )
-        if not es_titulo_pago:
+        if not es_titulo_consecutivo_propio:
             for num in re.findall(
                 r"(?:CONTRATO|PRESUPUESTAL|CONVENIENCIA|CONTRACTUAL)N[°ºO\.]?0*(\d{1,5})DE20\d{2}",
                 comp_title,
@@ -367,6 +381,7 @@ def evaluar_documento(
     """Evalúa completitud de páginas, secciones y firmas de un documento oficial (o sus múltiples instancias)."""
     num = int(doc_spec["numero"])
     doc_id = doc_spec["id"]
+    obligatorio = bool(doc_spec.get("obligatorio", True))
     pmin = int(doc_spec.get("paginas_esperadas_min", 1))
     pmax = int(doc_spec.get("paginas_esperadas_max", 1))
 
@@ -377,6 +392,7 @@ def evaluar_documento(
             nombre=doc_spec["nombre"],
             nombre_archivo=doc_spec["nombre_archivo"],
             encontrado=False,
+            obligatorio=obligatorio,
             paginas_esperadas_min=pmin,
             paginas_esperadas_max=pmax,
             instancias_cantidad=0,
@@ -433,6 +449,7 @@ def evaluar_documento(
         nombre=doc_spec["nombre"],
         nombre_archivo=doc_spec["nombre_archivo"],
         encontrado=True,
+        obligatorio=obligatorio,
         paginas_encontradas=num_pags_total,
         paginas_esperadas_min=pmin,
         paginas_esperadas_max=pmax,
@@ -487,6 +504,7 @@ def guardar_reportes(carpeta_contrato: Path, report: ContractReport) -> None:
             {
                 "numero": d.numero,
                 "id": d.doc_id,
+                "obligatorio": d.obligatorio,
                 "nombre_archivo": d.nombre_archivo,
                 "archivos_generados": d.archivos_generados,
                 "instancias_cantidad": d.instancias_cantidad,
@@ -534,20 +552,27 @@ def guardar_reportes(carpeta_contrato: Path, report: ContractReport) -> None:
 
     filas_html: list[str] = []
     for d in report.documentos_auditoria:
-        check = "✅" if d.cumple_todo else "❌"
         archivos_lbl = (
             "<br>".join(html.escape(a) for a in d.archivos_generados)
             if d.archivos_generados
             else html.escape(d.nombre_archivo)
         )
-        if d.cumple_todo:
+        if not d.encontrado and not d.obligatorio:
+            check = "➖"
+            badge = '<span style="color:#6b7280;font-weight:bold;">➖ OPCIONAL</span>'
+            obs = "Documento opcional; no vino incluido en este contrato."
+        elif d.cumple_todo:
+            check = "✅"
             badge = '<span style="color:#15803d;font-weight:bold;">✅ CUMPLE TODO</span>'
             rot_txt = f" ({d.paginas_rotadas} pág. enderezada(s))" if d.paginas_rotadas else ""
-            obs = f"{d.paginas_encontradas} página(s), hojas y firmas completas.{rot_txt}"
+            opc_txt = " (Opcional incluido)" if not d.obligatorio else ""
+            obs = f"{d.paginas_encontradas} página(s), hojas y firmas completas.{rot_txt}{opc_txt}"
         elif not d.encontrado:
+            check = "❌"
             badge = '<span style="color:#b91c1c;font-weight:bold;">❌ FALTANTE</span>'
-            obs = "No se encontró en los archivos descargados."
+            obs = "No se encontró en los archivos (se respeta la numeración)."
         else:
+            check = "❌"
             badge = '<span style="color:#b45309;font-weight:bold;">⚠️ INCOMPLETO / FIRMA</span>'
             partes = []
             if d.alerta_paginas:
@@ -592,10 +617,10 @@ def guardar_reportes(carpeta_contrato: Path, report: ContractReport) -> None:
 </style>
 </head>
 <body>
-  <h2>Checklist de revisión del contrato (13 documentos)</h2>
+  <h2>Checklist de revisión del contrato (13 obligatorios + #14 opcional)</h2>
   <p><b>Carpeta:</b> {html.escape(report.carpeta_contrato)}<br>
      <b>Fecha:</b> {html.escape(report.fecha_proceso)} ({report.duracion_segundos:.1f}s)<br>
-     <b>Cumplen todo:</b> {len(report.documentos_ok)}/{len(report.documentos_auditoria)} |
+     <b>Obligatorios OK:</b> {len(report.documentos_ok)}/{len(report.documentos_obligatorios)} |
      <b>Páginas procesadas:</b> {report.total_paginas_entrada} |
      <b>En blanco omitidas:</b> {report.paginas_en_blanco_omitidas} |
      <b>Enderezadas:</b> {report.paginas_rotadas_total} |

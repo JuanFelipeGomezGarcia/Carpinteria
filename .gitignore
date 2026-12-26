@@ -7,8 +7,9 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Configuración local de cada computador (rutas propias)
+# Configuración local de cada computador (rutas propias) e historial local
 config.json
+historial.json
 .env
 
 # Protección de privacidad: NUNCA subir documentos reales ni muestras con datos de colegios

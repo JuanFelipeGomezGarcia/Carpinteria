@@ -279,6 +279,67 @@ def run_tests() -> None:
     assert not (dir4 / "_originales").exists()  # No tocó nada al fallar acceso
     print(">>> TEST 4 PASADO AL 100% <<<")
 
+    # =========================================================================
+    # TEST 5 y 6: Re-procesamiento en 2 entregas parciales (sin leer _originales)
+    #             + Numeración fija cuando faltan docs + Doc #14 opcional (ausente vs presente)
+    # =========================================================================
+    print("\n=== TEST 5 & 6: ENTREGAS PARCIALES (2 EJECUCIONES) + DOC 14 OPCIONAL ===")
+    dir5 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14_fases"
+    dir5.mkdir(parents=True, exist_ok=True)
+
+    # Entrega 1: solo llegan 1 CDP, 3 Resolución y 5 RP (faltan 2, 4, 6..13 y no viene el #14 opcional)
+    shutil.copy2(MUESTRA_CONTRATO / "1 CDP.pdf", dir5 / "entrega1_a.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "3 Resolucion adjudicacion.pdf", dir5 / "entrega1_b.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "5 RP.pdf", dir5 / "entrega1_c.pdf")
+
+    rep5a = organizar_contrato(
+        dir5, cfg, cat, colegio_esperado="IE San Francisco", vigencia_esperada="2026", contrato_esperado="Contrato 14"
+    )
+    gen5a = sorted(p.name for p in dir5.glob("*.pdf"))
+    falt5a = [d.nombre_archivo for d in rep5a.documentos_faltantes]
+    print("Entrega 1 archivos:", gen5a)
+    assert gen5a == ["1 CDP.pdf", "3 Resolucion adjudicacion.pdf", "5 RP.pdf"], f"Numeración corrida: {gen5a}"
+    assert "14 Liberacion de saldos.pdf" not in falt5a, "Doc 14 es opcional y NO debe salir como faltante!"
+    assert "2 Estudio previo.pdf" in falt5a
+
+    # Entrega 2: llegan 7 Acta inicio, 14 Liberacion de saldos (con páginas al revés!) y CDT.pdf en la MISMA carpeta
+    shutil.copy2(MUESTRA_CONTRATO / "7 Acta inicio.pdf", dir5 / "entrega2_inicio.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "CDT.pdf", dir5 / "entrega2_cdt.pdf")
+    with fitz.open(MUESTRA_CONTRATO / "14 Liberacion de saldos.pdf") as src14:
+        rev14 = fitz.open()
+        rev14.insert_pdf(src14, from_page=1, to_page=1)
+        rev14.insert_pdf(src14, from_page=0, to_page=0)
+        rev14.save(dir5 / "entrega2_lib_desordenada.pdf")
+        rev14.close()
+
+    rep5b = organizar_contrato(
+        dir5, cfg, cat, colegio_esperado="IE San Francisco", vigencia_esperada="2026", contrato_esperado="Contrato 14"
+    )
+    gen5b = sorted(p.name for p in dir5.glob("*.pdf"))
+    respaldos = sorted(p.name for p in (dir5 / "_originales").iterdir() if p.is_dir())
+    print("Entrega 2 archivos:", gen5b, "| Respaldos:", len(respaldos))
+
+    assert gen5b == [
+        "1 CDP.pdf",
+        "14 Liberacion de saldos.pdf",
+        "3 Resolucion adjudicacion.pdf",
+        "5 RP.pdf",
+        "7 Acta inicio.pdf",
+        "Otros documentos.pdf",
+    ], f"Resultado inesperado tras entrega 2: {gen5b}"
+    assert len(respaldos) == 2, f"Debían existir 2 carpetas de respaldo en _originales: {respaldos}"
+
+    by_id5b = {d.doc_id: d for d in rep5b.documentos_auditoria}
+    d14 = by_id5b["liberacion_saldos"]
+    print(f"  Doc #14: págs={d14.paginas_encontradas} cumple={d14.cumple_todo} firmas={[(f.rol, f.estado) for f in d14.firmas]}")
+    assert d14.encontrado is True
+    assert d14.paginas_encontradas == 2
+    assert d14.cumple_todo is True, f"Doc 14 debió cumplir todo: {d14.resumen_estado_corto}"
+    assert by_id5b["cdp"].paginas_encontradas == 1  # No duplicó nada desde _originales!
+    assert by_id5b["rp"].paginas_encontradas == 1
+    assert by_id5b["acta_inicio"].cumple_todo is True
+    print(">>> TEST 5 & 6 PASADOS AL 100% <<<")
+
 
 if __name__ == "__main__":
     try:

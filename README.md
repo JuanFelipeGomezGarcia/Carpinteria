@@ -40,14 +40,17 @@ Al presionar **Organizar y revisar contrato**, la aplicación:
 11. `11 Egreso.pdf` *(firmas: Rector/Rectora + Pagadora/Pagador + Contratista; si hay varios egresos: `11 Egreso 1.pdf`, `... 2.pdf`, ...)*
 12. `12 Acta liquidacion.pdf` *(firmas: Rector/Rectora + Contratista — la numeración no se corre)*
 13. `13 Certificación publicación.pdf` *(firma: Pagadora/Pagador)*
+14. `14 Liberacion de saldos.pdf` *(opcional — solo si existe en el contrato; firmas: Rector/Rectora + Contratista)*
 - `Otros documentos.pdf` *(todo documento soporte sin numeración)*
 
 > **Capacidades y validaciones automáticas:**
-> - **Motor rápido en Windows:** usa el OCR nativo en español de Windows (con respaldo automático en `RapidOCR`), procesando un contrato completo de ~28 páginas escaneadas en **~10–20 segundos**.
+> - **Re-ejecución libre (por entregas parciales):** las carpetas no quedan bloqueadas ni "marcadas como hechas". Puedes procesar el mismo contrato cuántas veces quieras (por ejemplo primero los documentos iniciales y después al agregar los finales); el programa siempre toma solo los archivos actuales de la carpeta (ignorando `_originales/` y cualquier subcarpeta) y guarda un historial informativo en la pestaña **🕒 Historial**.
+> - **Numeración fija:** si falta algún documento, solo se indica en el resumen y nunca se corre la numeración.
+> - **Motor rápido en Windows:** usa el OCR nativo en español de Windows (con respaldo automático en `RapidOCR`), procesando un contrato completo de ~28 páginas escaneadas en **~25–45 segundos**.
 > - **Fotos de WhatsApp y PDFs con contraseña:** acepta tanto PDFs como fotos sueltas (`.jpg`/`.png`) y exporta todo como PDF organizado. Si un PDF tiene contraseña, detiene el proceso sin tocar los archivos y muestra una alerta clara.
 > - **Páginas 100% en blanco:** descarta automáticamente hojas completamente vacías (típicas de escáner doble cara).
 > - **Validación de colegio, vigencia y número de contrato:** avisa con un `warning` si no coinciden o si se mezclaron hojas de otro contrato, pero organiza el expediente de todas maneras.
-> - **Checklist de 13 documentos + modo en lote:** muestra el listado del 1 al 13 con check (✅) solo si cumple hojas y firmas; permite organizar un contrato o varios en lote.
+> - **Checklist completo + modo en lote:** muestra el listado del 1 al 13 (más #14 si aplica) con check (✅) solo si cumple hojas y firmas; permite organizar un contrato o armar una lista en lote.
 
 ---
 
