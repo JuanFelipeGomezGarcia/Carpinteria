@@ -12,6 +12,8 @@ from core.assembler import ensamblar_pdfs_contrato
 from core.classifier import (
     ClassificationResult,
     clasificar_pagina_local,
+    deduplicar_otros_documentos,
+    deduplicar_paginas_documento,
     dividir_instancias_multiples,
     ordenar_paginas_documento,
 )
@@ -22,13 +24,17 @@ from core.ollama_fallback import (
     verificar_firma_con_ollama,
 )
 from core.pdf_processor import PageInfo, extract_pages_from_files
-from core.scanner import es_archivo_imagen, preparar_entrada_y_respaldo
+from core.scanner import (
+    es_archivo_imagen,
+    listar_archivos_no_soportados,
+    preparar_entrada_y_respaldo,
+)
 from core.signature_checker import SignatureCheckResult, verificar_firma_en_pagina
 from core.validator import (
     ContractReport,
     evaluar_documento,
-    guardar_reportes,
     validar_contexto_contrato,
+    validar_valores_egresos_vs_contrato,
 )
 
 
@@ -61,6 +67,7 @@ def organizar_contrato(
             progress_callback(min(1.0, max(0.0, progreso)), mensaje)
 
     notificar(0.03, "Verificando archivos y respaldando originales...")
+    archivos_no_sop = [p.name for p in listar_archivos_no_soportados(carpeta_contrato)]
     archivos_entrada, _, errores_acceso = preparar_entrada_y_respaldo(
         carpeta_contrato, usar_originales=usar_originales
     )
@@ -79,10 +86,16 @@ def organizar_contrato(
             llamadas_ollama_firmas=0,
             ollama_estado="Proceso detenido por archivo inaccesible",
             duracion_segundos=time.time() - t0,
+            archivos_no_soportados=archivos_no_sop,
             errores=errores_acceso,
         )
 
     if not archivos_entrada:
+        msg_no_sop = (
+            f" Se encontraron archivos no soportados: {', '.join(archivos_no_sop)}."
+            if archivos_no_sop
+            else ""
+        )
         return ContractReport(
             carpeta_contrato=str(carpeta_contrato),
             fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -96,7 +109,11 @@ def organizar_contrato(
             llamadas_ollama_firmas=0,
             ollama_estado="Sin archivos para procesar",
             duracion_segundos=time.time() - t0,
-            errores=["No se encontraron archivos PDF ni fotos (.jpg/.png) dentro de la carpeta seleccionada."],
+            archivos_no_soportados=archivos_no_sop,
+            errores=[
+                "No se encontraron archivos PDF ni fotos (.jpg/.png) dentro de la carpeta seleccionada."
+                + msg_no_sop
+            ],
         )
 
     fotos_convertidas = sum(1 for a in archivos_entrada if es_archivo_imagen(a))
@@ -161,6 +178,11 @@ def organizar_contrato(
         grupos_raw[clf.doc_id].append((page, clf))
 
     advertencias_generales: list[str] = []
+    if archivos_no_sop:
+        advertencias_generales.append(
+            f"Hay {len(archivos_no_sop)} archivo(s) no soportado(s) en la carpeta que no fueron procesados: "
+            f"{', '.join(archivos_no_sop)}."
+        )
     if paginas_en_blanco > 0:
         advertencias_generales.append(
             f"Se omitieron automáticamente {paginas_en_blanco} página(s) 100% en blanco."
@@ -180,20 +202,27 @@ def organizar_contrato(
             instancias, advs = dividir_instancias_multiples(doc_spec, raw_items)
             advertencias_generales.extend(advs)
         else:
-            ordenados = ordenar_paginas_documento(raw_items)
+            dedup_items, advs = deduplicar_paginas_documento(doc_spec, raw_items)
+            advertencias_generales.extend(advs)
+            ordenados = ordenar_paginas_documento(dedup_items)
             instancias = [(doc_spec["nombre_archivo"], ordenados)]
 
         instancias_por_doc[doc_id] = instancias
         for nombre_arch, inst_items in instancias:
             archivos_a_generar.append((doc_id, nombre_arch, inst_items))
 
-    # Agrupar Otros documentos.pdf
+    # Agrupar y deduplicar Otros documentos.pdf
     otros_id = catalogo["otros_documentos"]["id"]
-    otros_items = sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index)
+    otros_raw = sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index)
+    otros_items, advs_otros = deduplicar_otros_documentos(otros_raw)
+    advertencias_generales.extend(advs_otros)
     if otros_items:
         archivos_a_generar.append(
             (otros_id, catalogo["otros_documentos"]["nombre_archivo"], otros_items)
         )
+
+    # Cuadre financiero: suma de egresos (#11) vs valor del contrato
+    validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
 
     # Coherencia entre #9 (Acta recibido), #10 (Orden de pago) y #11 (Egreso)
     n_rec = len(instancias_por_doc.get("acta_recibido", []))
@@ -251,7 +280,7 @@ def organizar_contrato(
         limpiar_carpeta_destino=True,
     )
 
-    # Paso 6: Generar y guardar reporte final
+    # Paso 6: Construir reporte para pantalla (NO se guardan archivos resumen en la carpeta del contrato)
     notificar(0.97, "Generando checklist y resumen de revisión...")
     rotadas_total = sum(1 for p in pages if p.rotation_applied % 360 != 0)
 
@@ -273,10 +302,10 @@ def organizar_contrato(
         fotos_convertidas=fotos_convertidas,
         duracion_segundos=time.time() - t0,
         validacion_contexto=validacion_ctx,
+        validacion_financiera=validacion_fin,
+        archivos_no_soportados=archivos_no_sop,
         advertencias_generales=advertencias_generales,
     )
-
-    guardar_reportes(carpeta_contrato, report)
 
     # Registrar en historial ligero local (meramente informativo, no cambia estado de carpetas)
     try:
@@ -290,6 +319,10 @@ def organizar_contrato(
             novs.append("Vigencia no coincide")
         if validacion_ctx.warning_contrato:
             novs.append("N° contrato no coincide/mezclado")
+        if validacion_fin.estado == "NO_CUADRA":
+            novs.append("Egresos no cuadran con valor contrato")
+        if archivos_no_sop:
+            novs.append(f"{len(archivos_no_sop)} archivo(s) no soportado(s)")
         if report.documentos_faltantes:
             novs.append(f"{len(report.documentos_faltantes)} faltante(s)")
         if report.documentos_con_alerta_paginas:

@@ -141,7 +141,9 @@ def run_tests() -> None:
     assert "10 Orden de pago 2.pdf" in generados  # Ordenado incluso sin firma!
     assert "11 Egreso 1.pdf" in generados
     assert "11 Egreso 2.pdf" in generados
-    assert "13 Certificación publicación.pdf" in generados  # Numeración intacta!
+    assert "13 Certificacion publicacion.pdf" in generados  # Sin tildes y numeración intacta!
+    assert not (dir1 / "resumen_revision.html").exists(), "No debe guardar resumen_revision.html en la carpeta del contrato!"
+    assert not (dir1 / "resumen_revision.json").exists(), "No debe guardar resumen_revision.json en la carpeta del contrato!"
 
     assert rep1.validacion_contexto.colegio_coincide is True
     assert rep1.validacion_contexto.vigencia_coincide is True
@@ -339,6 +341,66 @@ def run_tests() -> None:
     assert by_id5b["rp"].paginas_encontradas == 1
     assert by_id5b["acta_inicio"].cumple_todo is True
     print(">>> TEST 5 & 6 PASADOS AL 100% <<<")
+
+    # =========================================================================
+    # TEST 7: Deduplicación inteligente (versión firmada gana sobre sin firma)
+    #         + Archivos no soportados (.zip / .docx) + Cuadre financiero Egresos vs Contrato
+    #         + Limpieza mensual de _originales (> 30 días)
+    # =========================================================================
+    print("\n=== TEST 7: DEDUPLICACION + NO SOPORTADOS + CUADRE FINANCIERO + LIMPIEZA 30D ===")
+    from core.scanner import limpiar_originales_antiguos
+
+    dir7 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14_dedup"
+    dir7.mkdir(parents=True, exist_ok=True)
+
+    # Copiar Contrato ($8.050.000) + Egreso ($8.050.000) + 2 versiones de 1 CDP (una SIN firma, otra CON firma)
+    shutil.copy2(MUESTRA_CONTRATO / "4 Contrato.pdf", dir7 / "contrato_real.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "11 Egreso.pdf", dir7 / "egreso_real.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "1 CDP.pdf", dir7 / "cdp_firmado.pdf")
+
+    # Crear versión de 1 CDP SIN firma (borrando la firma de la pagadora)
+    with fitz.open(MUESTRA_CONTRATO / "1 CDP.pdf") as doc_cdp:
+        pg = doc_cdp[0]
+        r = pg.rect
+        pg.draw_rect(
+            fitz.Rect(r.width * 0.30, r.height * 0.50, r.width * 0.72, r.height * 0.575),
+            color=(1, 1, 1),
+            fill=(1, 1, 1),
+        )
+        doc_cdp.save(dir7 / "cdp_sin_firma.pdf")
+
+    # Agregar archivos no soportados (.zip y .docx)
+    (dir7 / "anexo_comprimido.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    (dir7 / "nota_colegio.docx").write_text("documento word de prueba", encoding="utf-8")
+
+    rep7 = organizar_contrato(
+        dir7, cfg, cat, colegio_esperado="IE San Francisco", vigencia_esperada="2026", contrato_esperado="Contrato 14"
+    )
+    by_id7 = {d.doc_id: d for d in rep7.documentos_auditoria}
+    print("  1 CDP dedup:", by_id7["cdp"].paginas_encontradas, "pág | cumple:", by_id7["cdp"].cumple_todo)
+    print("  No soportados:", rep7.archivos_no_soportados)
+    print("  Financiero:", rep7.validacion_financiera.estado, "|", rep7.validacion_financiera.mensaje)
+
+    assert by_id7["cdp"].paginas_encontradas == 1, "Debió deduplicar las 2 versiones de 1 CDP!"
+    assert by_id7["cdp"].cumple_todo is True, "Debió conservar la versión FIRMADA de 1 CDP sobre la sin firma!"
+    assert "anexo_comprimido.zip" in rep7.archivos_no_soportados
+    assert "nota_colegio.docx" in rep7.archivos_no_soportados
+    assert (dir7 / "anexo_comprimido.zip").exists()  # No se borran los no soportados
+    assert rep7.validacion_financiera.estado == "CUADRA", f"Debió cuadrar exacto: {rep7.validacion_financiera}"
+    assert abs(rep7.validacion_financiera.valor_contrato - 8050000.0) <= 1.0
+    assert abs(rep7.validacion_financiera.suma_egresos - 8050000.0) <= 1.0
+    assert not (dir7 / "resumen_revision.html").exists()
+
+    # Probar limpieza de respaldos > 30 días en _originales/
+    respaldo_viejo = dir7 / "_originales" / "respaldo_20250101_090000"
+    respaldo_viejo.mkdir(parents=True, exist_ok=True)
+    (respaldo_viejo / "viejo.pdf").write_bytes(b"%PDF-1.4")
+    elim, _ = limpiar_originales_antiguos(TMP_DIR, dias_retencion=30)
+    print("  Respaldos viejos eliminados:", elim)
+    assert elim == 1
+    assert not respaldo_viejo.exists()
+    assert any((dir7 / "_originales").iterdir())  # El respaldo reciente sigue intacto!
+    print(">>> TEST 7 PASADO AL 100% <<<")
 
 
 if __name__ == "__main__":

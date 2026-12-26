@@ -746,7 +746,7 @@
       "numero": 13,
       "id": "certificacion_publicacion",
       "nombre": "Certificación de publicación",
-      "nombre_archivo": "13 Certificación publicación.pdf",
+      "nombre_archivo": "13 Certificacion publicacion.pdf",
       "obligatorio": true,
       "paginas_esperadas_min": 1,
       "paginas_esperadas_max": 1,

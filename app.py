@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import streamlit as st
@@ -13,13 +14,15 @@ from core.ollama_fallback import verificar_conexion_ollama
 from core.pipeline import organizar_contrato
 from core.scanner import (
     es_archivo_imagen,
+    limpiar_originales_antiguos,
     listar_archivos_entrada_en_carpeta,
+    listar_archivos_no_soportados,
     listar_contratos,
     listar_instituciones,
     listar_vigencias,
     obtener_carpeta_contrato,
 )
-from core.validator import ContractReport
+from core.validator import ContractReport, formatear_cop
 
 st.set_page_config(
     page_title="Organizador de Contratos Escolares",
@@ -81,7 +84,30 @@ def _mostrar_reporte(report: ContractReport) -> None:
             f"Revisa abajo las novedades: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas."
         )
 
-    # 1. Checklist principal (13 obligatorios + #14 opcional)
+    # 1. Cuadre financiero (Suma de Egresos vs Valor del Contrato)
+    vf = report.validacion_financiera
+    if vf.estado == "CUADRA":
+        st.success(f"💰 **Cuadre financiero:** {vf.mensaje}")
+    elif vf.estado == "CUADRA_CON_LIBERACION":
+        st.success(f"💰 **Cuadre financiero (con liberación de saldos):** {vf.mensaje}")
+    elif vf.estado == "NO_CUADRA":
+        st.error(f"💰 **Descuadre financiero:** {vf.mensaje}")
+    elif vf.estado == "NO_VERIFICABLE" and vf.egresos_detalle:
+        st.warning(f"💰 **Cuadre financiero:** {vf.mensaje}")
+
+    if vf.egresos_detalle:
+        partes_eg = [
+            f"`{e['archivo']}`: {formatear_cop(e['valor_bruto']) if e['valor_bruto'] is not None else 'N/D'}"
+            for e in vf.egresos_detalle
+        ]
+        resumen_fin = " · ".join(partes_eg)
+        if vf.valor_contrato is not None:
+            resumen_fin += f" | **Contrato ({vf.fuente_valor_contrato}):** {formatear_cop(vf.valor_contrato)}"
+        if vf.saldo_liberado is not None:
+            resumen_fin += f" | **Saldo liberado (#14):** {formatear_cop(vf.saldo_liberado)}"
+        st.caption(resumen_fin)
+
+    # 2. Checklist principal (13 obligatorios + #14 opcional)
     st.markdown("### ✅ Checklist de documentos (1–13 obligatorios · #14 opcional)")
     filas = []
     for d in report.documentos_auditoria:
@@ -203,8 +229,6 @@ def _mostrar_reporte(report: ContractReport) -> None:
             f"(clasificación: {report.llamadas_ollama_clasificacion}, firmas: {report.llamadas_ollama_firmas}) | "
             f"Estado Ollama: {report.ollama_estado}"
         )
-        if report.resumen_html_path:
-            st.caption(f"Reporte guardado en: `{report.resumen_html_path}`")
 
         todas_firmas = [f for d in report.documentos_auditoria for f in d.firmas]
         if todas_firmas:
@@ -243,6 +267,7 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
         return
 
     archivos_actuales = listar_archivos_entrada_en_carpeta(carpeta_contrato)
+    archivos_no_sop = listar_archivos_no_soportados(carpeta_contrato)
     n_pdfs = sum(1 for a in archivos_actuales if not es_archivo_imagen(a))
     n_fotos = sum(1 for a in archivos_actuales if es_archivo_imagen(a))
 
@@ -255,6 +280,11 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
                 f"{resumen_arch} · Puedes organizar esta carpeta cuántas veces necesites "
                 "(solo toma los archivos actuales, ignorando subcarpetas)."
             )
+            if archivos_no_sop:
+                st.warning(
+                    f"⚠️ Archivo(s) no soportado(s) detectado(s) en la carpeta: "
+                    f"{', '.join(p.name for p in archivos_no_sop)}"
+                )
         with info_c2:
             if st.button("📁 Abrir carpeta", use_container_width=True, key="ind_abrir"):
                 _abrir_carpeta_en_explorador(carpeta_contrato)
@@ -481,6 +511,10 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                     warns.append("Vigencia no coincide")
                 if vc.warning_contrato:
                     warns.append("N° contrato no coincide/mezclado")
+                if rep.validacion_financiera.estado == "NO_CUADRA":
+                    warns.append("Egresos no cuadran con contrato")
+                if rep.archivos_no_soportados:
+                    warns.append(f"{len(rep.archivos_no_soportados)} archivo(s) no soportado(s)")
                 if rep.documentos_faltantes:
                     warns.append(f"{len(rep.documentos_faltantes)} doc(s) faltante(s)")
                 if rep.documentos_con_alerta_paginas:
@@ -583,6 +617,16 @@ def main() -> None:
             help="Recomendado: gemma3:4b (256 tokens fijos por imagen, sin bucles de pensamiento)",
         )
 
+        st.divider()
+        st.subheader("🧹 Limpieza automática de _originales")
+        dias_ret = st.number_input(
+            "Borrar respaldos después de (días)",
+            min_value=1,
+            max_value=365,
+            value=int(config.get("dias_retencion_originales", 30)),
+            help="Al abrir la app se eliminan automáticamente los respaldos de _originales más antiguos que estos días.",
+        )
+
         col_s1, col_s2 = st.columns(2)
         with col_s1:
             if st.button("💾 Guardar", use_container_width=True):
@@ -590,6 +634,7 @@ def main() -> None:
                 config["ollama_habilitado"] = ollama_hab
                 config["ollama_url"] = ollama_url.strip()
                 config["ollama_modelo"] = ollama_modelo.strip()
+                config["dias_retencion_originales"] = int(dias_ret)
                 save_config(config)
                 st.success("Guardado en config.json")
                 st.rerun()
@@ -600,6 +645,59 @@ def main() -> None:
                     st.success(msg)
                 else:
                     st.warning(msg)
+
+        if st.button("🧹 Limpiar respaldos viejos ahora", use_container_width=True):
+            if ruta_obj and ruta_obj.exists():
+                elim, vacias = limpiar_originales_antiguos(ruta_obj, dias_retencion=int(dias_ret))
+                if elim > 0 or vacias > 0:
+                    st.success(f"Se eliminaron {elim} respaldo(s) con más de {int(dias_ret)} días.")
+                else:
+                    st.info(f"No hay respaldos con más de {int(dias_ret)} días.")
+
+        # Limpieza mensual automática una vez por sesión al abrir la app
+        if ruta_obj and ruta_obj.exists() and not st.session_state.get("_limpieza_mensual_hecha"):
+            st.session_state["_limpieza_mensual_hecha"] = True
+            elim_auto, _ = limpiar_originales_antiguos(
+                ruta_obj, dias_retencion=int(config.get("dias_retencion_originales", 30))
+            )
+            if elim_auto > 0:
+                st.info(
+                    f"🧹 Limpieza mensual automática: se borraron {elim_auto} respaldo(s) "
+                    f"de `_originales` con más de {int(config.get('dias_retencion_originales', 30))} días."
+                )
+
+        st.divider()
+        st.subheader("🔄 Actualizaciones")
+        if st.button("🔄 Actualizar programa desde GitHub", use_container_width=True):
+            script_upd = Path(__file__).resolve().parent / "scripts" / "actualizar_todo.ps1"
+            if not script_upd.exists():
+                st.error("No se encontró scripts/actualizar_todo.ps1.")
+            else:
+                with st.spinner("Descargando últimos cambios desde GitHub..."):
+                    proc = subprocess.run(
+                        [
+                            "powershell",
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(script_upd),
+                            "-NoPause",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                if proc.returncode == 0:
+                    st.success(
+                        "¡Programa actualizado! Recarga la página (o cierra y vuelve a abrir "
+                        "'Organizar Contratos') para usar la nueva versión."
+                    )
+                else:
+                    st.error(
+                        "No se pudo actualizar. Verifica tu conexión a internet.\n\n"
+                        + (proc.stderr or proc.stdout or "")[-400:]
+                    )
 
     st.title("📂 Organizador de Contratos Escolares")
     st.caption(

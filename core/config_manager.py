@@ -21,6 +21,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "usar_ollama_para_clasificacion_dudosa": True,
     "dpi_ocr": 150,
     "umbral_confianza_clasificacion": 0.65,
+    "dias_retencion_originales": 30,
 }
 
 

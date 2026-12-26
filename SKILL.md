@@ -27,7 +27,7 @@ Esta skill define las reglas exactas de clasificación, ordenamiento de páginas
 | 10 | `10 Orden de pago.pdf` | `10 Orden de pago 1.pdf`, `10 Orden de pago 2.pdf`, ... | `ORDEN DE PAGO` | 1 c/u | Rector / Rectora |
 | 11 | `11 Egreso.pdf` | `11 Egreso 1.pdf`, `11 Egreso 2.pdf`, ... | `COMPROBANTE DE EGRESO` | 1 c/u | Rector / Rectora + Pagadora / Pagador + Contratista |
 | 12 | `12 Acta liquidacion.pdf` | — | `ACTA DE LIQUIDACION DEL CONTRATO` | 3 (Datos → `ACUERDAN`/Cláusulas 1–5 → Cláusula 6) | Rector / Rectora + Contratista |
-| 13 | `13 Certificación publicación.pdf` | — | `CERTIFICADO DE PUBLICACION DEL PROCESO CONTRACTUAL` | 1 | Pagadora / Pagador |
+| 13 | `13 Certificacion publicacion.pdf` | — | `CERTIFICADO DE PUBLICACION DEL PROCESO CONTRACTUAL` | 1 | Pagadora / Pagador |
 | 14 | `14 Liberacion de saldos.pdf` *(opcional)* | — | `COMPROBANTE DE LIBERACIÓN DE SALDOS` | 1–2 (`PAGOS REALIZADOS` → `SALDO A LIBERAR`) | Rector / Rectora + Contratista |
 | — | `Otros documentos.pdf` | Todos agrupados en 1 solo PDF | Todo lo que no sea 1–14 (ej. `CDT / Disponibilidad de Tesorería`, `Certificado de Inhabilidades`, RUT, facturas, seguridad social, cotizaciones, etc.) | Variable | Informativo |
 
@@ -43,16 +43,19 @@ Esta skill define las reglas exactas de clasificación, ordenamiento de páginas
 2. **Validación de Colegio, Vigencia y Número de Contrato (solo advertencia, nunca bloquea):**
    - El OCR compara el nombre de la institución detectado en los encabezados contra la carpeta del colegio seleccionada (tolerando abreviaturas como `IE` / `I.E.` ↔ `INSTITUCIÓN EDUCATIVA`), el año de vigencia contra la carpeta del año (soportando `"2026"` o `"Vigencia 2026"` e ignorando años de leyes citadas), y el número de contrato contra la carpeta del contrato (detectando también si se mezclaron hojas de otro número de contrato).
    - Si detecta discrepancia, muestra un **warning** destacado en el resumen, pero **organiza el contrato de todas maneras**.
-3. **PDFs con contraseña, fotos sueltas y páginas 100% en blanco:**
+3. **PDFs con contraseña, archivos no soportados, fotos sueltas y páginas 100% en blanco:**
    - Si algún PDF está protegido con contraseña o dañado, el proceso se detiene sin modificar la carpeta y muestra una alerta clara indicando que no se pudo acceder.
+   - Si en la carpeta hay archivos no soportados (`.zip`, `.rar`, `.docx`, `.xlsx`, `.heic`, etc.), no se borran y se muestra una advertencia en el resumen.
    - Si el colegio envió fotos sueltas (`.jpg`, `.jpeg`, `.png`, etc.), se procesan igual que páginas de PDF (se enderezan, clasifican, auditan y exportan dentro de su PDF final).
    - Las hojas **estrictamente 100% en blanco** (típicas de escáner doble cara) se omiten automáticamente y se informa en el resumen.
-4. **Re-ejecución libre sin estados bloqueantes y respeto estricto de numeración:**
-   - Las carpetas de contrato **no cambian de estado** (no se marcan como "hechas" ni se ocultan). La usuaria puede organizar la misma carpeta las veces que quiera (por ejemplo, primero cuando llegan los documentos iniciales y luego otra vez cuando llegan los finales).
-   - En cada ejecución se leen **únicamente los archivos directamente dentro de la carpeta del contrato**, ignorando todas las subcarpetas (incluyendo `_originales/`), y se guarda una copia de seguridad con fecha y hora dentro de `_originales/respaldo_.../`.
-   - Si falta algún documento obligatorio, solo se reporta en el resumen; **nunca se corre la numeración** de los demás documentos.
-   - El documento **#14 (`14 Liberacion de saldos.pdf`) es opcional**: si no viene no genera error, y si viene se organiza, renombra y auditan sus hojas y firmas.
-   - Se mantiene un **historial ligero local** (`historial.json`) meramente informativo.
+4. **Re-ejecución libre, deduplicación inteligente, cuadre financiero y limpieza mensual:**
+   - Las carpetas de contrato **no cambian de estado**. La usuaria puede organizar la misma carpeta cuántas veces quiera (por ejemplo, primero cuando llegan los documentos iniciales y luego otra vez cuando llegan los finales).
+   - En cada ejecución se leen **únicamente los archivos directamente dentro de la carpeta del contrato**, ignorando subcarpetas (`_originales/`), y se guarda una copia en `_originales/respaldo_.../`. Los respaldos con más de **30 días** se limpian automáticamente cada mes.
+   - Dentro de cada carpeta del contrato **solo quedan los PDFs finales sin tildes** y `_originales/` (el resumen se muestra únicamente en la pantalla de Streamlit).
+   - Si en una re-entrega llegan documentos repetidos, se compara cada copia y se conserva **la versión más completa** (más firmas válidas / más secciones) y, en empate, **la más legible**.
+   - Se suma el valor bruto de todos los **Egresos** y se compara contra el **valor del contrato** (considerando también `14 Liberacion de saldos.pdf` si existe) para mostrar el cuadre financiero en el resumen.
+   - Si falta algún documento obligatorio, solo se reporta en el resumen; **nunca se corre la numeración**. El documento **#14 (`14 Liberacion de saldos.pdf`) es opcional**.
+   - Todos los nombres finales de PDF van **sin tildes** para compatibilidad con plataformas de carga.
 5. **Checklist final de los 13 documentos y modo en lote:**
    - El resumen siempre muestra el listado completo del 1 al 13 con un **check (✅)** únicamente si el documento cumple con todo (presente, todas las hojas/secciones y todas las firmas válidas), y una alerta clara (❌ / ⚠️) si falta el documento, alguna página o alguna firma.
    - La app soporta procesar **un contrato** o **varios contratos en lote** con tablero resumen.

@@ -25,6 +25,21 @@ STOPWORDS_COLEGIO = {
 
 
 @dataclass
+class FinancialValidation:
+    """Cuadre financiero entre la suma de los egresos y el valor del contrato."""
+
+    valor_contrato: float | None = None
+    fuente_valor_contrato: str | None = None
+    egresos_detalle: list[dict[str, Any]] = field(default_factory=list)
+    suma_egresos: float = 0.0
+    suma_egresos_neto: float = 0.0
+    saldo_liberado: float | None = None
+    estado: str = "SIN_EGRESOS"  # "CUADRA", "CUADRA_CON_LIBERACION", "NO_CUADRA", "SIN_EGRESOS", "NO_VERIFICABLE"
+    diferencia: float = 0.0
+    mensaje: str = ""
+
+
+@dataclass
 class ContextValidation:
     """Resultado de la validación por OCR de colegio, vigencia y número de contrato (solo warning)."""
 
@@ -121,6 +136,8 @@ class ContractReport:
     fotos_convertidas: int = 0
     duracion_segundos: float = 0.0
     validacion_contexto: ContextValidation = field(default_factory=ContextValidation)
+    validacion_financiera: FinancialValidation = field(default_factory=FinancialValidation)
+    archivos_no_soportados: list[str] = field(default_factory=list)
     advertencias_generales: list[str] = field(default_factory=list)
     errores: list[str] = field(default_factory=list)
     resumen_html_path: str | None = None
@@ -371,6 +388,275 @@ def validar_contexto_contrato(
 
 # Alias de compatibilidad
 validar_colegio_y_vigencia = validar_contexto_contrato
+
+
+def formatear_cop(valor: float) -> str:
+    """Formatea un valor numérico al formato monetario colombiano (ej. $ 8.050.000,00)."""
+    entero = int(round(valor * 100))
+    signo = "-" if entero < 0 else ""
+    entero = abs(entero)
+    pesos = entero // 100
+    centavos = entero % 100
+    pesos_str = f"{pesos:,}".replace(",", ".")
+    return f"{signo}$ {pesos_str},{centavos:02d}"
+
+
+def _parse_monto_col(texto: str) -> float | None:
+    """
+    Convierte un monto en formato colombiano ('$ 8.050.000,00', '714.000,00', '8.050.000') a float.
+    """
+    if not texto:
+        return None
+    limpio = re.sub(r"[^\d\.,]", "", texto.strip())
+    if not limpio:
+        return None
+    # Caso estándar colombiano: puntos de miles y coma decimal (ej. 8.050.000,00)
+    if "," in limpio:
+        partes = limpio.rsplit(",", 1)
+        ent = partes[0].replace(".", "").replace(",", "")
+        dec = partes[1] if len(partes[1]) <= 2 else ""
+        if not ent.isdigit():
+            return None
+        val = float(f"{ent}.{dec}" if dec else ent)
+        return val if val > 0 else None
+    # Sin coma: puntos como separadores de miles (ej. 8.050.000)
+    solo_dig = limpio.replace(".", "")
+    if solo_dig.isdigit():
+        val = float(solo_dig)
+        return val if val >= 1000 else None
+    return None
+
+
+def _buscar_monto_tras_etiqueta(texto: str, patrones_etiqueta: list[str]) -> float | None:
+    """
+    Busca el primer monto monetario colombiano que aparezca justo después de una etiqueta.
+    Prioriza montos con formato colombiano completo (con puntos de miles, ej. 8.050.000,00)
+    para evitar fragmentos truncados por OCR (ej. 'S8050').
+    """
+    norm = normalize_text(texto)
+    # 1. Preferir montos con puntos de miles explícitos (ej. 8.050.000,00 o 714.000,00)
+    for pat in patrones_etiqueta:
+        for m in re.finditer(pat, norm):
+            ventana = norm[m.end() : m.end() + 110]
+            m_val = re.search(r"(?:\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)", ventana)
+            if m_val:
+                val = _parse_monto_col(m_val.group(1))
+                if val is not None and val >= 10000:
+                    return val
+
+    # 2. Respaldo para montos sin puntos de miles (ej. 714000,00)
+    for pat in patrones_etiqueta:
+        for m in re.finditer(pat, norm):
+            ventana = norm[m.end() : m.end() + 90]
+            m_val = re.search(r"(?:\$\s*)?(\d{5,}(?:,\d{1,2})?)", ventana)
+            if m_val:
+                val = _parse_monto_col(m_val.group(1))
+                if val is not None and val >= 10000:
+                    return val
+    return None
+
+
+def _extraer_valor_contrato(
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]]
+) -> tuple[float | None, str | None]:
+    """
+    Extrae el valor total del contrato usando consenso entre los documentos del expediente
+    (#4 Contrato, #1 CDP, #3 Resolución, #5 RP, #2 Estudio previo, #6 Designación, #7 Acta inicio,
+    #8 Informe, #12 Liquidación) para ser inmune a errores puntuales de OCR en una hoja.
+    """
+    fuentes = [
+        ("contrato", [r"TOTAL\.\.\.", r"VALOR\s+DEL\s+PRESENTE\s+CONTRATO", r"VALOR\s+DEL\s+CONTRATO"]),
+        ("cdp", [r"DISPONIBILIDAD\b", r"\bVALOR\b"]),
+        ("rp", [r"\bVALOR\b"]),
+        ("resolucion_adjudicacion", [r"\bVALOR\b"]),
+        ("estudio_previo", [r"TOTAL\.\.\.", r"VALOR\s+ESTIMADO"]),
+        ("designacion_supervision", [r"\bVALOR\b"]),
+        ("acta_inicio", [r"\bVALOR\b"]),
+        ("informe_supervision", [r"VALOR\s+TOTAL\s+DEL\s+CONTRATO", r"\bVALOR\b"]),
+        ("acta_liquidacion", [r"VALOR\s+TOTAL\s+DEL\s+CONTRATO", r"\bVALOR\b"]),
+    ]
+
+    votos: Counter[float] = Counter()
+    primera_fuente: dict[float, str] = {}
+
+    for doc_id, patrones in fuentes:
+        insts = instancias_por_doc.get(doc_id, [])
+        if not insts:
+            continue
+        nombre_arch, items = insts[0]
+        texto_doc = "\n".join(p.full_text for p, _ in items)
+        val = _buscar_monto_tras_etiqueta(texto_doc, patrones)
+        if val is None:
+            for m_par in re.finditer(r"\(\s*\$?\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)\s*\)", texto_doc):
+                v = _parse_monto_col(m_par.group(1))
+                if v is not None and v >= 10000:
+                    val = v
+                    break
+        if val is not None:
+            # Peso extra a Contrato, CDP y RP
+            peso = 2 if doc_id in ("contrato", "cdp", "rp") else 1
+            votos[val] += peso
+            primera_fuente.setdefault(val, nombre_arch)
+
+    if not votos:
+        return None, None
+
+    valor_ganador = votos.most_common(1)[0][0]
+    return valor_ganador, primera_fuente[valor_ganador]
+
+
+def _extraer_valores_egreso(page: PageInfo) -> tuple[float | None, float | None]:
+    """
+    Extrae (valor_bruto, valor_neto) de un Comprobante de Egreso (#11):
+    - valor_bruto: 'TOTAL FACTURA...' (si no aparece, 'VALOR' de Imputación Presupuestal).
+      Es el monto que se compara contra el valor total del contrato (antes de retenciones).
+    - valor_neto: 'NETO A PAGAR...' (después de Reteiva/Reteica/Estampillas).
+    """
+    texto = page.full_text
+    bruto = _buscar_monto_tras_etiqueta(
+        texto,
+        [
+            r"TOTAL\s+FACTURA\.*",
+            r"IMPUTACION\s+PRESUPUESTAL[\s\S]{0,160}\bVALOR\b",
+            r"\bVALOR\b",
+        ],
+    )
+    neto = _buscar_monto_tras_etiqueta(
+        texto,
+        [r"NETO\s+A\s+PAGAR\.*"],
+    )
+    if bruto is None and neto is not None:
+        bruto = neto
+    return bruto, neto
+
+
+def _extraer_saldo_liberado(
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]]
+) -> float | None:
+    """Extrae el valor de 'SALDO A LIBERAR' del documento #14 si vino en el contrato."""
+    insts = instancias_por_doc.get("liberacion_saldos", [])
+    if not insts:
+        return None
+    _, items = insts[0]
+    # Preferir última página (donde aparece la tabla SALDO A LIBERAR)
+    val = _buscar_monto_tras_etiqueta(
+        items[-1][0].full_text,
+        [r"SALDO\s+A\s+LIBERAR", r"\bVALOR\b"],
+    )
+    if val is not None:
+        return val
+    texto_todo = "\n".join(p.full_text for p, _ in items)
+    return _buscar_monto_tras_etiqueta(
+        texto_todo,
+        [r"SALDO\s+POR\s+VALOR\s+DE", r"LIBERAR\s+DEL\s+CONTRATO"],
+    )
+
+
+def validar_valores_egresos_vs_contrato(
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]]
+) -> FinancialValidation:
+    """Suma los valores de todos los egresos (#11) y verifica si cuadran con el valor del contrato."""
+    valor_contrato, fuente_contrato = _extraer_valor_contrato(instancias_por_doc)
+    egresos_insts = instancias_por_doc.get("egreso", [])
+    saldo_liberado = _extraer_saldo_liberado(instancias_por_doc)
+
+    if not egresos_insts:
+        return FinancialValidation(
+            valor_contrato=valor_contrato,
+            fuente_valor_contrato=fuente_contrato,
+            saldo_liberado=saldo_liberado,
+            estado="SIN_EGRESOS",
+            mensaje=(
+                f"Valor del contrato ({fuente_contrato}): {formatear_cop(valor_contrato)}. "
+                "Aún no hay egresos para comparar."
+                if valor_contrato is not None
+                else "No se encontraron egresos en la carpeta."
+            ),
+        )
+
+    detalle: list[dict[str, Any]] = []
+    suma_bruto = 0.0
+    suma_neto = 0.0
+    faltan_valores = False
+
+    for nombre_arch, items_eg in egresos_insts:
+        bruto, neto = _extraer_valores_egreso(items_eg[0][0])
+        if bruto is None:
+            faltan_valores = True
+        else:
+            suma_bruto += bruto
+        if neto is not None:
+            suma_neto += neto
+        detalle.append(
+            {
+                "archivo": nombre_arch,
+                "valor_bruto": bruto,
+                "valor_neto": neto,
+            }
+        )
+
+    if valor_contrato is None or faltan_valores:
+        return FinancialValidation(
+            valor_contrato=valor_contrato,
+            fuente_valor_contrato=fuente_contrato,
+            egresos_detalle=detalle,
+            suma_egresos=suma_bruto,
+            suma_egresos_neto=suma_neto,
+            saldo_liberado=saldo_liberado,
+            estado="NO_VERIFICABLE",
+            mensaje="No se pudo leer con certeza el valor numérico de todos los egresos o del contrato por OCR.",
+        )
+
+    diff = suma_bruto - valor_contrato
+    n_eg = len(detalle)
+
+    if abs(diff) <= 1.0:
+        return FinancialValidation(
+            valor_contrato=valor_contrato,
+            fuente_valor_contrato=fuente_contrato,
+            egresos_detalle=detalle,
+            suma_egresos=suma_bruto,
+            suma_egresos_neto=suma_neto,
+            saldo_liberado=saldo_liberado,
+            estado="CUADRA",
+            diferencia=0.0,
+            mensaje=(
+                f"La suma de los egresos ({formatear_cop(suma_bruto)} en {n_eg} egreso(s)) "
+                f"coincide exactamente con el valor del contrato ({formatear_cop(valor_contrato)})."
+            ),
+        )
+
+    if saldo_liberado is not None and abs((suma_bruto + saldo_liberado) - valor_contrato) <= 1.0:
+        return FinancialValidation(
+            valor_contrato=valor_contrato,
+            fuente_valor_contrato=fuente_contrato,
+            egresos_detalle=detalle,
+            suma_egresos=suma_bruto,
+            suma_egresos_neto=suma_neto,
+            saldo_liberado=saldo_liberado,
+            estado="CUADRA_CON_LIBERACION",
+            diferencia=0.0,
+            mensaje=(
+                f"La suma de los egresos ({formatear_cop(suma_bruto)}) + liberación de saldos "
+                f"({formatear_cop(saldo_liberado)}) coincide con el valor del contrato ({formatear_cop(valor_contrato)})."
+            ),
+        )
+
+    return FinancialValidation(
+        valor_contrato=valor_contrato,
+        fuente_valor_contrato=fuente_contrato,
+        egresos_detalle=detalle,
+        suma_egresos=suma_bruto,
+        suma_egresos_neto=suma_neto,
+        saldo_liberado=saldo_liberado,
+        estado="NO_CUADRA",
+        diferencia=diff,
+        mensaje=(
+            f"La suma de los egresos ({formatear_cop(suma_bruto)} en {n_eg} egreso(s)) NO coincide "
+            f"con el valor del contrato ({formatear_cop(valor_contrato)}). "
+            f"Diferencia: {formatear_cop(diff)}."
+        ),
+    )
 
 
 def evaluar_documento(

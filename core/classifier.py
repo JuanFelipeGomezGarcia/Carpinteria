@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+import cv2
+
 from core.pdf_processor import PageInfo, compact_normalize, normalize_text
 
 # Subcadenas compactas de documentos soporte que claramente van en "Otros documentos.pdf"
@@ -343,6 +345,174 @@ def _similitud_texto(a: str, b: str) -> float:
     return (len(sa & sb) / union) if union else 0.0
 
 
+def _puntaje_legibilidad_pagina(page: PageInfo) -> tuple[int, float, float, int]:
+    """
+    Calcula un puntaje de legibilidad para desempatar páginas duplicadas:
+    1. Texto nativo > escaneado
+    2. Mayor confianza promedio OCR
+    3. Mayor nitidez visual (varianza del Laplaciano)
+    4. Mayor cantidad de texto útil reconocido
+    """
+    es_nativo = 1 if page.source_type == "texto_nativo" else 0
+    nitidez = 0.0
+    if page.image_bgr is not None and page.image_bgr.size > 0:
+        gray = cv2.cvtColor(page.image_bgr, cv2.COLOR_BGR2GRAY)
+        nitidez = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    longitud_txt = len(compact_normalize(page.full_text))
+    return (es_nativo, round(page.ocr_avg_confidence, 3), round(nitidez, 1), longitud_txt)
+
+
+def _contar_firmas_validas_pagina(page: PageInfo, doc_spec: dict[str, Any]) -> int:
+    """Cuenta cuántas firmas obligatorias del documento aparecen FIRMADO en esta página."""
+    firmas_spec = doc_spec.get("firmas", [])
+    if not firmas_spec:
+        return 0
+    from core.signature_checker import verificar_firma_en_pagina
+
+    validas = 0
+    for fs in firmas_spec:
+        res = verificar_firma_en_pagina(
+            page=page,
+            doc_id=str(doc_spec["id"]),
+            doc_archivo=str(doc_spec["nombre_archivo"]),
+            firma_spec=fs,
+            pagina_documento=1,
+        )
+        if res.estado == "FIRMADO":
+            validas += 1
+    return validas
+
+
+def _calidad_candidato_pagina(
+    item: tuple[PageInfo, ClassificationResult],
+    doc_spec: dict[str, Any],
+    evaluar_firmas: bool = True,
+) -> tuple[int, int, int, float, float, int]:
+    """
+    Orden de preferencia al elegir entre copias duplicadas de la misma página:
+    1. Más firmas válidas (la versión firmada SIEMPRE gana sobre una sin firma)
+    2. Más secciones reconocidas
+    3. Texto nativo > escaneado
+    4. Mayor confianza OCR, nitidez y texto legible
+    """
+    page, clf = item
+    firmas_ok = _contar_firmas_validas_pagina(page, doc_spec) if evaluar_firmas else 0
+    leg = _puntaje_legibilidad_pagina(page)
+    return (firmas_ok, len(clf.secciones_encontradas), leg[0], leg[1], leg[2], leg[3])
+
+
+def deduplicar_paginas_documento(
+    doc_spec: dict[str, Any],
+    items: list[tuple[PageInfo, ClassificationResult]],
+) -> tuple[list[tuple[PageInfo, ClassificationResult]], list[str]]:
+    """
+    Cuando en una segunda entrega el colegio reenvía documentos repetidos:
+    - Detecta copias duplicadas de la misma página lógica.
+    - Conserva SIEMPRE la versión más completa (más firmas válidas / más secciones)
+      y, en empate, la más legible.
+    """
+    if len(items) <= 1:
+        return items, []
+
+    advertencias: list[str] = []
+    nombre_arch = str(doc_spec["nombre_archivo"])
+    pmax = int(doc_spec.get("paginas_esperadas_max", 1))
+
+    # Caso 1: Documento de 1 sola página (ej. 1 CDP, 5 RP, 7 Acta inicio, 13 Certificacion publicacion)
+    if pmax == 1:
+        mejor = max(items, key=lambda it: _calidad_candidato_pagina(it, doc_spec, evaluar_firmas=True))
+        advertencias.append(
+            f"Se detectaron {len(items)} versiones de '{nombre_arch}'; "
+            "se conservó automáticamente la versión más completa y legible."
+        )
+        return [mejor], advertencias
+
+    # Caso 2: Documento multipágina (2 Estudio previo, 3 Resolucion, 4 Contrato, 6 Designacion, 8 Informe, 12 Liquidacion, 14 Liberacion)
+    clusters: list[list[tuple[PageInfo, ClassificationResult]]] = []
+    compacts_cluster: list[str] = []
+
+    for item in items:
+        page, clf = item
+        comp = compact_normalize(page.full_text)
+        secs_t = tuple(clf.secciones_encontradas)
+
+        asignado = False
+        for idx_c, cluster in enumerate(clusters):
+            _, ref_clf = cluster[0]
+            ref_secs = tuple(ref_clf.secciones_encontradas)
+            sim = _similitud_texto(comp, compacts_cluster[idx_c])
+
+            mismas_secciones = bool(secs_t) and secs_t == ref_secs and sim >= 0.40
+            muy_similar = sim >= 0.72
+
+            if mismas_secciones or muy_similar:
+                cluster.append(item)
+                asignado = True
+                break
+
+        if not asignado:
+            clusters.append([item])
+            compacts_cluster.append(comp)
+
+    ganadores: list[tuple[PageInfo, ClassificationResult]] = []
+    duplicadas_quitadas = 0
+    for cluster in clusters:
+        if len(cluster) == 1:
+            ganadores.append(cluster[0])
+        else:
+            mejor = max(cluster, key=lambda it: _calidad_candidato_pagina(it, doc_spec, evaluar_firmas=True))
+            ganadores.append(mejor)
+            duplicadas_quitadas += len(cluster) - 1
+
+    if duplicadas_quitadas > 0:
+        advertencias.append(
+            f"Se detectaron {duplicadas_quitadas} página(s) repetida(s) en '{nombre_arch}'; "
+            "se conservó automáticamente la versión más completa y legible de cada hoja."
+        )
+
+    return ordenar_paginas_documento(ganadores), advertencias
+
+
+def deduplicar_otros_documentos(
+    items: list[tuple[PageInfo, ClassificationResult]],
+) -> tuple[list[tuple[PageInfo, ClassificationResult]], list[str]]:
+    """Evita duplicar hojas idénticas en Otros documentos.pdf al re-ejecutar una carpeta."""
+    if len(items) <= 1:
+        return items, []
+
+    clusters: list[list[tuple[PageInfo, ClassificationResult]]] = []
+    compacts: list[str] = []
+
+    for item in items:
+        comp = compact_normalize(item[0].full_text)
+        asignado = False
+        for idx_c, cluster in enumerate(clusters):
+            if comp and compacts[idx_c] and _similitud_texto(comp, compacts[idx_c]) >= 0.88:
+                cluster.append(item)
+                asignado = True
+                break
+        if not asignado:
+            clusters.append([item])
+            compacts.append(comp)
+
+    ganadores: list[tuple[PageInfo, ClassificationResult]] = []
+    omitidas = 0
+    for cluster in clusters:
+        if len(cluster) == 1:
+            ganadores.append(cluster[0])
+        else:
+            mejor = max(cluster, key=lambda it: _puntaje_legibilidad_pagina(it[0]))
+            ganadores.append(mejor)
+            omitidas += len(cluster) - 1
+
+    advs = (
+        [f"Se omitieron {omitidas} página(s) repetida(s) en 'Otros documentos.pdf' conservando la versión más legible."]
+        if omitidas > 0
+        else []
+    )
+    return ganadores, advs
+
+
 def dividir_instancias_multiples(
     doc_spec: dict[str, Any],
     items: list[tuple[PageInfo, ClassificationResult]],
@@ -351,11 +521,9 @@ def dividir_instancias_multiples(
     Para documentos que admiten múltiples egresos (#9 Acta recibido, #10 Orden de pago, #11 Egreso):
     - Si hay 1 instancia: conserva el nombre estándar (ej. '11 Egreso.pdf').
     - Si hay 2 o más instancias distintas: las ordena por consecutivo y las nombra
-      '11 Egreso 1.pdf', '11 Egreso 2.pdf', etc., sin correr la numeración 1..13.
-    - Solo marca duplicado si coinciden consecutivo, fecha y valor (nunca si tienen distinto N°, fecha o valor,
-      porque dos pagos del mismo contrato comparten casi todo el texto base).
-
-    Retorna (lista_de_(nombre_archivo, items_de_la_instancia), lista_de_advertencias).
+      '11 Egreso 1.pdf', '11 Egreso 2.pdf', etc., sin correr la numeración 1..14.
+    - Si detecta una copia repetida del mismo pago (mismo consecutivo/fecha/valor),
+      conserva la versión más completa (firmada) y más legible.
     """
     nombre_base = str(doc_spec["nombre_archivo"])
     if not items:
@@ -367,7 +535,6 @@ def dividir_instancias_multiples(
     doc_id = str(doc_spec["id"])
     prefijo = str(doc_spec.get("prefijo_multiple") or nombre_base.removesuffix(".pdf"))
 
-    # Agrupar páginas en instancias (cada página con título en el encabezado inicia una instancia)
     instancias_raw: list[list[tuple[PageInfo, ClassificationResult]]] = []
     for item in items:
         page, _ = item
@@ -377,16 +544,18 @@ def dividir_instancias_multiples(
             instancias_raw[-1].append(item)
 
     advertencias: list[str] = []
-    instancias_unicas: list[tuple[int | None, int, list[tuple[PageInfo, ClassificationResult]], tuple[int | None, str, str], str]] = []
+    instancias_unicas: list[list[Any]] = []
+    # Cada elemento: [consecutivo, global_idx, inst_items, huella, compact_inst]
 
     for inst in instancias_raw:
         primera_pag = inst[0][0]
         huella = _extraer_huella_pago(primera_pag, doc_id)
         compact_inst = compact_normalize(" ".join(p.full_text for p, _ in inst))
 
-        es_duplicado = False
-        for _, _, _, huella_prev, compact_prev in instancias_unicas:
-            # Si cualquiera de los identificadores clave (consecutivo, fecha o valor) difiere claramente -> son distintos
+        idx_duplicado = None
+        for idx_u, prev in enumerate(instancias_unicas):
+            huella_prev = prev[3]
+            compact_prev = prev[4]
             num_difiere = (
                 huella[0] is not None
                 and huella_prev[0] is not None
@@ -399,28 +568,32 @@ def dividir_instancias_multiples(
 
             mismo_num = huella[0] is not None and huella[0] == huella_prev[0]
             sim = _similitud_texto(compact_inst, compact_prev)
-            if (mismo_num and sim >= 0.92) or (huella[0] is None and huella_prev[0] is None and sim >= 0.98):
-                es_duplicado = True
-                desc_num = f" N° {huella[0]}" if huella[0] is not None else ""
-                advertencias.append(
-                    f"Posible página duplicada detectada en {doc_spec['nombre']}{desc_num} "
-                    f"(origen: {primera_pag.source_pdf.name} pág. {primera_pag.source_page_index + 1}); "
-                    "se omitió la copia repetida para no duplicar la numeración."
-                )
+            if (mismo_num and sim >= 0.90) or (huella[0] is None and huella_prev[0] is None and sim >= 0.96):
+                idx_duplicado = idx_u
                 break
 
-        if not es_duplicado:
-            instancias_unicas.append((huella[0], primera_pag.global_index, inst, huella, compact_inst))
+        if idx_duplicado is not None:
+            # Comparar calidad (firmas + legibilidad) y quedarse con la mejor versión
+            cal_nueva = _calidad_candidato_pagina(inst[-1], doc_spec, evaluar_firmas=True)
+            cal_prev = _calidad_candidato_pagina(instancias_unicas[idx_duplicado][2][-1], doc_spec, evaluar_firmas=True)
+            if cal_nueva > cal_prev:
+                instancias_unicas[idx_duplicado] = [huella[0], primera_pag.global_index, inst, huella, compact_inst]
+            desc_num = f" N° {huella[0]}" if huella[0] is not None else ""
+            advertencias.append(
+                f"Se detectaron versiones repetidas de {doc_spec['nombre']}{desc_num}; "
+                "se conservó automáticamente la versión más completa y legible."
+            )
+        else:
+            instancias_unicas.append([huella[0], primera_pag.global_index, inst, huella, compact_inst])
 
-    # Ordenar instancias distintas por consecutivo ascendente (y por orden de entrada si falta consecutivo)
     instancias_unicas.sort(key=lambda x: (0 if x[0] is not None else 1, x[0] or 0, x[1]))
 
     if len(instancias_unicas) == 1:
         return [(nombre_base, instancias_unicas[0][2])], advertencias
 
     resultado: list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]] = []
-    for idx, (_, _, inst_items, _, _) in enumerate(instancias_unicas, start=1):
-        resultado.append((f"{prefijo} {idx}.pdf", inst_items))
+    for idx, entry in enumerate(instancias_unicas, start=1):
+        resultado.append((f"{prefijo} {idx}.pdf", entry[2]))
 
     return resultado, advertencias
 

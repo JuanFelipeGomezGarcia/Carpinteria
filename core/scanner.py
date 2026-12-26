@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import re
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pymupdf as fitz
 
 CARPETA_ORIGINALES = "_originales"
 CARPETAS_IGNORADAS = {"_originales", "_por_revisar", "__pycache__"}
+ARCHIVOS_SISTEMA_IGNORADOS = {
+    "thumbs.db",
+    "desktop.ini",
+    ".ds_store",
+    "resumen_revision.html",
+    "resumen_revision.json",
+}
 EXTENSIONES_IMAGEN = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 EXTENSIONES_ENTRADA = {".pdf"} | EXTENSIONES_IMAGEN
 
@@ -100,6 +107,77 @@ def listar_archivos_entrada_en_carpeta(carpeta: Path) -> list[Path]:
         if p.is_file() and p.suffix.lower() in EXTENSIONES_ENTRADA
     ]
     return sorted(archivos, key=lambda p: _clave_orden_natural(p.name))
+
+
+def listar_archivos_no_soportados(carpeta: Path) -> list[Path]:
+    """
+    Lista archivos directamente en `carpeta` que NO son PDF ni foto soportada
+    (ej. .zip, .rar, .docx, .xlsx, .heic), ignorando archivos ocultos/sistema.
+    """
+    if not carpeta.exists() or not carpeta.is_dir():
+        return []
+    no_sop = [
+        p
+        for p in carpeta.iterdir()
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.name.lower() not in ARCHIVOS_SISTEMA_IGNORADOS
+        and p.suffix.lower() not in EXTENSIONES_ENTRADA
+    ]
+    return sorted(no_sop, key=lambda p: _clave_orden_natural(p.name))
+
+
+def limpiar_originales_antiguos(
+    ruta_instituciones: str | Path,
+    dias_retencion: int = 30,
+) -> tuple[int, int]:
+    """
+    Recorre `ruta_instituciones` y elimina respaldos dentro de `_originales/` con más de
+    `dias_retencion` días (por defecto 30 días = limpieza mensual automática).
+    Si una carpeta `_originales` queda vacía, también se elimina.
+
+    Retorna (elementos_eliminados, carpetas_originales_vacias_eliminadas).
+    """
+    raiz = Path(ruta_instituciones)
+    if not raiz.exists() or not raiz.is_dir() or dias_retencion <= 0:
+        return 0, 0
+
+    limite = datetime.now() - timedelta(days=dias_retencion)
+    eliminados = 0
+    originales_vacias = 0
+
+    for dir_orig in raiz.rglob(CARPETA_ORIGINALES):
+        if not dir_orig.is_dir():
+            continue
+        try:
+            for item in list(dir_orig.iterdir()):
+                fecha_item: datetime | None = None
+                m_stamp = re.match(r"respaldo_(\d{8})_(\d{6})", item.name)
+                if m_stamp:
+                    try:
+                        fecha_item = datetime.strptime(
+                            f"{m_stamp.group(1)}_{m_stamp.group(2)}", "%Y%m%d_%H%M%S"
+                        )
+                    except ValueError:
+                        fecha_item = None
+                if fecha_item is None:
+                    fecha_item = datetime.fromtimestamp(item.stat().st_mtime)
+
+                if fecha_item < limite:
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+                    eliminados += 1
+
+            # Si _originales quedó completamente vacía tras limpiar, borrarla también
+            if dir_orig.exists() and not any(dir_orig.iterdir()):
+                dir_orig.rmdir()
+                originales_vacias += 1
+        except OSError:
+            continue
+
+    return eliminados, originales_vacias
 
 
 def listar_pdfs_en_carpeta(carpeta: Path) -> list[Path]:
