@@ -102,8 +102,8 @@ def organizar_contrato(
 
     ollama_habilitado = bool(config.get("ollama_habilitado", True))
     ollama_url = str(config.get("ollama_url", "http://localhost:11434"))
-    ollama_modelo = str(config.get("ollama_modelo", "qwen2.5vl:3b"))
-    ollama_timeout = int(config.get("ollama_timeout_segundos", 90))
+    ollama_modelo = str(config.get("ollama_modelo", "gemma3:4b"))
+    ollama_timeout = int(config.get("ollama_timeout_segundos", 180))
     ollama_para_clasif = bool(config.get("usar_ollama_para_clasificacion_dudosa", True))
     ollama_para_firmas = bool(config.get("usar_ollama_para_firmas_dudosas", True))
 

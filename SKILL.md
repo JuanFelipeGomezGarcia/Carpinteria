@@ -54,4 +54,4 @@ Esta skill define las reglas exactas de clasificación, ordenamiento de páginas
 6. **Notas manuscritas ajenas a las firmas requeridas:**
    - Anotaciones informales (como recibidos manuscritos `Rdo` en `6 Designacion de supervision.pdf`) no afectan la validez del documento siempre que no impidan su lectura.
 7. **Procesamiento híbrido rápido (Windows OCR nativo + RapidOCR + OpenCV + Ollama mínimo):**
-   - Respaldo automático en `_originales/`, Windows OCR nativo en español (~10x más rápido y con tildes reales, con respaldo automático en `RapidOCR`), `OpenCV` para firmas y Ollama visual local (`qwen2.5vl:3b`) únicamente para páginas o firmas dudosas.
+   - Respaldo automático en `_originales/`, Windows OCR nativo en español (~10x más rápido y con tildes reales, con respaldo automático en `RapidOCR`), `OpenCV` para firmas y Ollama visual local (`gemma3:4b`) únicamente para páginas o firmas dudosas.

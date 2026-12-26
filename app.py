@@ -309,100 +309,176 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
 
 def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalogo: dict) -> None:
     st.caption(
-        "Ideal para jornadas de muchos contratos: selecciona varios contratos y déjalos organizando uno tras otro."
+        "Selecciona los contratos que quieras (incluso de distintos colegios o vigencias), "
+        "añádelos a la lista y al final presiona **Organizar lote completo**."
     )
 
-    c1, c2, c3 = st.columns([2, 1, 1])
-    with c1:
-        colegio_sel = st.selectbox("1. Colegio (Institución)", colegios, key="lote_colegio")
-    with c2:
-        vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
-        vigencia_sel = st.selectbox("2. Vigencia (Año)", vigencias, key="lote_vigencia") if vigencias else None
-    with c3:
-        solo_pendientes = st.checkbox(
-            "Solo pendientes",
+    if "cola_lote" not in st.session_state:
+        st.session_state["cola_lote"] = []  # list[dict] con colegio, vigencia, contrato, ruta
+
+    cola: list[dict] = st.session_state["cola_lote"]
+    rutas_en_cola = {item["ruta"] for item in cola}
+
+    # --- Selector para ir añadiendo contratos a la lista ---
+    with st.container(border=True):
+        st.markdown("#### ➕ Añadir contratos al lote")
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            colegio_sel = st.selectbox("1. Colegio (Institución)", colegios, key="lote_colegio")
+        with c2:
+            vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
+            vigencia_sel = (
+                st.selectbox("2. Vigencia (Año)", vigencias, key="lote_vigencia")
+                if vigencias
+                else None
+            )
+        with c3:
+            contratos = (
+                listar_contratos(ruta_raiz, colegio_sel, vigencia_sel)
+                if colegio_sel and vigencia_sel
+                else []
+            )
+            contrato_sel = (
+                st.selectbox("3. Contrato", contratos, key="lote_contrato")
+                if contratos
+                else None
+            )
+
+        b1, b2 = st.columns([2, 2])
+        with b1:
+            if st.button(
+                "➕ Añadir este contrato a la lista",
+                use_container_width=True,
+                disabled=not (colegio_sel and vigencia_sel and contrato_sel),
+                key="lote_btn_add_one",
+            ):
+                carp = obtener_carpeta_contrato(ruta_raiz, colegio_sel, vigencia_sel, contrato_sel)
+                if not carp:
+                    st.error("No se encontró la carpeta del contrato seleccionado.")
+                elif str(carp) in rutas_en_cola:
+                    st.info(f"'{colegio_sel} / {vigencia_sel} / {contrato_sel}' ya está en la lista.")
+                else:
+                    n_arch = len(listar_archivos_entrada_en_carpeta(carp))
+                    tiene_orig = tiene_respaldo_originales(carp)
+                    if n_arch == 0 and not tiene_orig:
+                        st.warning(f"'{contrato_sel}' no tiene archivos PDF ni fotos para procesar.")
+                    else:
+                        cola.append(
+                            {
+                                "colegio": colegio_sel,
+                                "vigencia": vigencia_sel,
+                                "contrato": contrato_sel,
+                                "ruta": str(carp),
+                            }
+                        )
+                        st.rerun()
+
+        with b2:
+            if st.button(
+                "➕ Añadir todos los pendientes de este colegio/vigencia",
+                use_container_width=True,
+                disabled=not (colegio_sel and vigencia_sel and contratos),
+                key="lote_btn_add_all_pending",
+            ):
+                agregados = 0
+                for nom in contratos:
+                    carp = obtener_carpeta_contrato(ruta_raiz, colegio_sel, vigencia_sel, nom)
+                    if not carp or str(carp) in rutas_en_cola:
+                        continue
+                    if tiene_respaldo_originales(carp):
+                        continue
+                    if not listar_archivos_entrada_en_carpeta(carp):
+                        continue
+                    cola.append(
+                        {
+                            "colegio": colegio_sel,
+                            "vigencia": vigencia_sel,
+                            "contrato": nom,
+                            "ruta": str(carp),
+                        }
+                    )
+                    rutas_en_cola.add(str(carp))
+                    agregados += 1
+                if agregados > 0:
+                    st.rerun()
+                else:
+                    st.info("No había contratos pendientes nuevos para añadir en este colegio y vigencia.")
+
+    # --- Lista actual del lote ---
+    st.markdown(f"#### 📋 Lista del lote ({len(cola)} contrato(s))")
+    if not cola:
+        st.info("Aún no has añadido contratos a la lista. Selecciónalos arriba y haz clic en **➕ Añadir este contrato a la lista**.")
+    else:
+        for idx, item in enumerate(cola):
+            carp = Path(item["ruta"])
+            n_arch = len(listar_archivos_entrada_en_carpeta(carp))
+            tiene_orig = tiene_respaldo_originales(carp)
+            estado_orig = " · ✅ con `_originales`" if tiene_orig else " · pendiente"
+
+            row_c1, row_c2 = st.columns([6, 1])
+            with row_c1:
+                st.markdown(
+                    f"**{idx + 1}.** `{item['colegio']}` → `{item['vigencia']}` → **{item['contrato']}** "
+                    f"({n_arch} archivo(s){estado_orig})"
+                )
+            with row_c2:
+                if st.button("🗑️ Quitar", key=f"lote_rm_{idx}", use_container_width=True):
+                    cola.pop(idx)
+                    st.rerun()
+
+        reproc_lote = st.checkbox(
+            "Si un contrato de la lista ya tiene `_originales`, reprocesar desde `_originales`",
             value=True,
-            help="Muestra solo contratos que todavía no tienen respaldo _originales.",
-            key="lote_solo_pend",
+            key="lote_reproc",
         )
 
-    if not (colegio_sel and vigencia_sel):
-        st.info("Selecciona colegio y vigencia para ver los contratos disponibles.")
-        return
-
-    todos_contratos = listar_contratos(ruta_raiz, colegio_sel, vigencia_sel)
-    candidatos: list[tuple[str, Path, bool, int]] = []
-    for nom in todos_contratos:
-        carp = obtener_carpeta_contrato(ruta_raiz, colegio_sel, vigencia_sel, nom)
-        if not carp:
-            continue
-        tiene_orig = tiene_respaldo_originales(carp)
-        n_arch = len(listar_archivos_entrada_en_carpeta(carp))
-        if solo_pendientes and tiene_orig:
-            continue
-        if n_arch == 0 and not tiene_orig:
-            continue
-        candidatos.append((nom, carp, tiene_orig, n_arch))
-
-    if not candidatos:
-        st.info(
-            "No hay contratos pendientes con archivos para procesar en esta selección "
-            "(desmarca 'Solo pendientes' si quieres reprocesar contratos ya organizados)."
-        )
-        return
-
-    opciones = [c[0] for c in candidatos]
-    mapa_cand = {c[0]: c for c in candidatos}
-
-    seleccionados = st.multiselect(
-        f"3. Contratos a organizar ({len(opciones)} disponibles)",
-        options=opciones,
-        default=opciones,
-        key="lote_multiselect",
-    )
-    reproc_lote = st.checkbox(
-        "Si un contrato ya tiene `_originales`, reprocesar desde `_originales`",
-        value=True,
-        key="lote_reproc",
-    )
-
-    if st.button(
-        f"🚀 Organizar {len(seleccionados)} contrato(s) en lote",
-        type="primary",
-        disabled=(len(seleccionados) == 0),
-        use_container_width=True,
-        key="lote_btn_go",
-    ):
-        barra_global = st.progress(0.0, text="Preparando lote...")
-        barra_actual = st.progress(0.0, text="")
-        resultados_lote: list[tuple[str, ContractReport]] = []
-
-        total_lote = len(seleccionados)
-        for idx, nom_contrato in enumerate(seleccionados, start=1):
-            _, carp, tiene_orig, _ = mapa_cand[nom_contrato]
-            barra_global.progress(
-                (idx - 1) / total_lote,
-                text=f"Contrato {idx} de {total_lote}: {nom_contrato}",
+        act1, act2 = st.columns([3, 1])
+        with act1:
+            ejecutar_lote = st.button(
+                f"🚀 Organizar lote completo ({len(cola)} contrato(s))",
+                type="primary",
+                use_container_width=True,
+                key="lote_btn_go",
             )
+        with act2:
+            if st.button("🧹 Vaciar lista", use_container_width=True, key="lote_btn_clear"):
+                st.session_state["cola_lote"] = []
+                st.rerun()
 
-            def _cb_item(val: float, txt: str) -> None:
-                barra_actual.progress(val, text=f"{nom_contrato} — {txt}")
+        if ejecutar_lote:
+            barra_global = st.progress(0.0, text="Preparando lote...")
+            barra_actual = st.progress(0.0, text="")
+            resultados_lote: list[tuple[str, ContractReport]] = []
 
-            rep = organizar_contrato(
-                carpeta_contrato=carp,
-                config=config,
-                catalogo=catalogo,
-                usar_originales=(reproc_lote and tiene_orig),
-                colegio_esperado=colegio_sel,
-                vigencia_esperada=vigencia_sel,
-                contrato_esperado=nom_contrato,
-                progress_callback=_cb_item,
-            )
-            resultados_lote.append((nom_contrato, rep))
+            total_lote = len(cola)
+            for idx, item in enumerate(cola, start=1):
+                etiqueta = f"{item['colegio']} / {item['vigencia']} / {item['contrato']}"
+                carp = Path(item["ruta"])
+                tiene_orig = tiene_respaldo_originales(carp)
 
-        barra_global.progress(1.0, text=f"¡Lote completado! ({total_lote} contrato(s))")
-        barra_actual.empty()
-        st.session_state["ultimo_lote"] = resultados_lote
+                barra_global.progress(
+                    (idx - 1) / total_lote,
+                    text=f"Contrato {idx} de {total_lote}: {etiqueta}",
+                )
+
+                def _cb_item(val: float, txt: str, _etq: str = etiqueta) -> None:
+                    barra_actual.progress(val, text=f"{_etq} — {txt}")
+
+                rep = organizar_contrato(
+                    carpeta_contrato=carp,
+                    config=config,
+                    catalogo=catalogo,
+                    usar_originales=(reproc_lote and tiene_orig),
+                    colegio_esperado=item["colegio"],
+                    vigencia_esperada=item["vigencia"],
+                    contrato_esperado=item["contrato"],
+                    progress_callback=_cb_item,
+                )
+                resultados_lote.append((etiqueta, rep))
+
+            barra_global.progress(1.0, text=f"¡Lote completado! ({total_lote} contrato(s))")
+            barra_actual.empty()
+            st.session_state["ultimo_lote"] = resultados_lote
 
     if "ultimo_lote" in st.session_state and st.session_state["ultimo_lote"]:
         st.divider()
@@ -410,7 +486,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
         lote_res: list[tuple[str, ContractReport]] = st.session_state["ultimo_lote"]
 
         filas_lote = []
-        for nom, rep in lote_res:
+        for etiqueta, rep in lote_res:
             if rep.errores:
                 estado = "🔒 Error / Contraseña"
                 checklist_txt = "No procesado"
@@ -439,7 +515,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
 
             filas_lote.append(
                 {
-                    "Contrato": nom,
+                    "Contrato": etiqueta,
                     "Estado": estado,
                     "Checklist": checklist_txt,
                     "Tiempo": f"{rep.duracion_segundos:.1f}s",
@@ -449,14 +525,14 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
 
         st.dataframe(filas_lote, use_container_width=True, hide_index=True)
 
-        nombres_lote = [nom for nom, _ in lote_res]
+        nombres_lote = [etq for etq, _ in lote_res]
         sel_detalle = st.selectbox(
             "Ver checklist completo y fotos de firmas de un contrato del lote:",
             options=nombres_lote,
             key="lote_ver_detalle",
         )
-        for nom, rep in lote_res:
-            if nom == sel_detalle:
+        for etq, rep in lote_res:
+            if etq == sel_detalle:
                 _mostrar_reporte(rep)
                 break
 
@@ -493,8 +569,8 @@ def main() -> None:
         )
         ollama_modelo = st.text_input(
             "Modelo visual",
-            value=str(config.get("ollama_modelo", "qwen2.5vl:3b")),
-            help="Recomendado liviano: qwen2.5vl:3b o gemma3:4b",
+            value=str(config.get("ollama_modelo", "gemma3:4b")),
+            help="Recomendado: gemma3:4b (256 tokens fijos por imagen, sin bucles de pensamiento)",
         )
 
         col_s1, col_s2 = st.columns(2)

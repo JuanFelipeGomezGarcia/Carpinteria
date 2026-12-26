@@ -76,9 +76,9 @@ Opción B (sin Git):
 1. Descarga e instala Ollama para Windows desde: https://ollama.com/download
 2. Una vez instalado, abre **Símbolo del sistema (CMD)** o **PowerShell** y ejecuta:
    ```powershell
-   ollama pull qwen2.5vl:3b
+   ollama pull gemma3:4b
    ```
-   *(Pesa aprox. 3 GB y funciona bien incluso en portátiles sin tarjeta gráfica, ya que solo se usa en páginas o firmas dudosas. Si el PC tiene buena RAM/GPU también puedes probar `gemma3:4b` o `qwen2.5vl:7b` y cambiar el nombre en la configuración de la app).*
+   *(Pesa aprox. 3.3 GB, usa 256 tokens fijos por imagen y excelente español; además solo se consulta en páginas o firmas dudosas que el OCR/OpenCV no hayan resuelto con seguridad).*
 3. Ollama quedará corriendo automáticamente en segundo plano al encender Windows (verás el ícono de la llama junto al reloj).
 
 ### Paso 5: Abrir la app y configurar la ruta de `instituciones`
