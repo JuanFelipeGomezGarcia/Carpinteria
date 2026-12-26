@@ -1,0 +1,280 @@
+"""Orquestador principal del proceso híbrido de organización y auditoría de un contrato."""
+
+from __future__ import annotations
+
+import time
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from core.assembler import ensamblar_pdfs_contrato
+from core.classifier import (
+    ClassificationResult,
+    clasificar_pagina_local,
+    dividir_instancias_multiples,
+    ordenar_paginas_documento,
+)
+from core.ollama_fallback import (
+    clasificar_pagina_con_ollama,
+    verificar_conexion_ollama,
+    verificar_firma_con_ollama,
+)
+from core.pdf_processor import PageInfo, extract_pages_from_files
+from core.scanner import es_archivo_imagen, preparar_entrada_y_respaldo
+from core.signature_checker import SignatureCheckResult, verificar_firma_en_pagina
+from core.validator import (
+    ContractReport,
+    evaluar_documento,
+    guardar_reportes,
+    validar_contexto_contrato,
+)
+
+
+def organizar_contrato(
+    carpeta_contrato: Path,
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    usar_originales: bool = False,
+    colegio_esperado: str | None = None,
+    vigencia_esperada: str | None = None,
+    contrato_esperado: str | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
+) -> ContractReport:
+    """
+    Ejecuta el flujo completo sobre una carpeta de contrato:
+    1. Verifica que no existan PDFs con contraseña o dañados (si hay, aborta con alerta sin tocar nada).
+    2. Respalda PDFs y fotos (.jpg/.png/etc.) en `_originales/`.
+    3. Omite hojas estrictamente 100% en blanco, lee texto nativo o OCR rápido y endereza rotaciones.
+    4. Valida por OCR colegio, vigencia y número de contrato (solo warning, no detiene).
+    5. Clasifica localmente y recurre a Ollama SOLO en páginas dudosas.
+    6. Ordena páginas por secciones y separa múltiples egresos (#9, #10, #11) sin correr numeración.
+    7. Verifica firmas con OpenCV en cada documento/instancia (+ Ollama SOLO en firmas dudosas).
+    8. Ensambla los PDFs finales (exportando fotos como PDF), incluso si faltan hojas o firmas.
+    9. Genera checklist de los 13 documentos y guarda resumen JSON + HTML.
+    """
+    t0 = time.time()
+
+    def notificar(progreso: float, mensaje: str) -> None:
+        if progress_callback:
+            progress_callback(min(1.0, max(0.0, progreso)), mensaje)
+
+    notificar(0.03, "Verificando archivos y respaldando originales...")
+    archivos_entrada, _, errores_acceso = preparar_entrada_y_respaldo(
+        carpeta_contrato, usar_originales=usar_originales
+    )
+
+    if errores_acceso:
+        return ContractReport(
+            carpeta_contrato=str(carpeta_contrato),
+            fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            pdfs_entrada=[],
+            total_paginas_entrada=0,
+            documentos_auditoria=[],
+            otros_documentos_paginas=0,
+            otros_documentos_archivo=None,
+            paginas_rotadas_total=0,
+            llamadas_ollama_clasificacion=0,
+            llamadas_ollama_firmas=0,
+            ollama_estado="Proceso detenido por archivo inaccesible",
+            duracion_segundos=time.time() - t0,
+            errores=errores_acceso,
+        )
+
+    if not archivos_entrada:
+        return ContractReport(
+            carpeta_contrato=str(carpeta_contrato),
+            fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            pdfs_entrada=[],
+            total_paginas_entrada=0,
+            documentos_auditoria=[],
+            otros_documentos_paginas=0,
+            otros_documentos_archivo=None,
+            paginas_rotadas_total=0,
+            llamadas_ollama_clasificacion=0,
+            llamadas_ollama_firmas=0,
+            ollama_estado="Sin archivos para procesar",
+            duracion_segundos=time.time() - t0,
+            errores=["No se encontraron archivos PDF ni fotos (.jpg/.png) dentro de la carpeta seleccionada."],
+        )
+
+    fotos_convertidas = sum(1 for a in archivos_entrada if es_archivo_imagen(a))
+
+    ollama_habilitado = bool(config.get("ollama_habilitado", True))
+    ollama_url = str(config.get("ollama_url", "http://localhost:11434"))
+    ollama_modelo = str(config.get("ollama_modelo", "qwen2.5vl:3b"))
+    ollama_timeout = int(config.get("ollama_timeout_segundos", 90))
+    ollama_para_clasif = bool(config.get("usar_ollama_para_clasificacion_dudosa", True))
+    ollama_para_firmas = bool(config.get("usar_ollama_para_firmas_dudosas", True))
+
+    ollama_activo = False
+    if ollama_habilitado:
+        ollama_activo, ollama_estado, _ = verificar_conexion_ollama(ollama_url, ollama_modelo)
+    else:
+        ollama_estado = "Desactivado en configuración (modo 100% OCR + OpenCV)"
+
+    # Paso 1: Extraer páginas, descartar 100% en blanco, leer texto/OCR y enderezar rotaciones
+    dpi = int(config.get("dpi_ocr", 150))
+
+    def _cb_ocr(actual: int, total: int, msg: str) -> None:
+        frac = 0.05 + 0.55 * (actual / max(1, total))
+        notificar(frac, msg)
+
+    pages, paginas_en_blanco = extract_pages_from_files(
+        archivos_entrada, dpi=dpi, progress_callback=_cb_ocr
+    )
+
+    # Paso 1.5: Validar por OCR colegio, vigencia y número de contrato (solo warning)
+    notificar(0.62, "Verificando colegio, vigencia y número de contrato...")
+    validacion_ctx = validar_contexto_contrato(
+        pages=pages,
+        carpeta_contrato=carpeta_contrato,
+        colegio_esperado=colegio_esperado,
+        vigencia_esperada=vigencia_esperada,
+        contrato_esperado=contrato_esperado,
+    )
+
+    # Paso 2: Clasificar cada página localmente (+ Ollama solo si dudosa)
+    notificar(0.65, "Clasificando páginas contra el catálogo de 13 documentos...")
+    umbral_conf = float(config.get("umbral_confianza_clasificacion", 0.65))
+    clasificadas: list[tuple[PageInfo, ClassificationResult]] = []
+    llamadas_ollama_clasif = 0
+
+    for idx, page in enumerate(pages):
+        clf = clasificar_pagina_local(page, catalogo, umbral_confianza=umbral_conf)
+        if clf.dudosa and ollama_activo and ollama_para_clasif:
+            notificar(
+                0.65 + 0.10 * ((idx + 1) / max(1, len(pages))),
+                f"Consultando Ollama para página dudosa ({page.source_pdf.name} pág. {page.source_page_index + 1})...",
+            )
+            clf = clasificar_pagina_con_ollama(
+                page, clf, catalogo, ollama_url, ollama_modelo, timeout=ollama_timeout
+            )
+            llamadas_ollama_clasif += 1
+        clasificadas.append((page, clf))
+
+    # Paso 3: Agrupar por documento, ordenar páginas y separar múltiples egresos (#9, #10, #11)
+    notificar(0.76, "Ordenando páginas y detectando múltiples egresos...")
+    grupos_raw: dict[str, list[tuple[PageInfo, ClassificationResult]]] = defaultdict(list)
+    for page, clf in clasificadas:
+        grupos_raw[clf.doc_id].append((page, clf))
+
+    advertencias_generales: list[str] = []
+    if paginas_en_blanco > 0:
+        advertencias_generales.append(
+            f"Se omitieron automáticamente {paginas_en_blanco} página(s) 100% en blanco."
+        )
+
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
+    archivos_a_generar: list[tuple[str, str, list[tuple[PageInfo, ClassificationResult]]]] = []
+
+    for doc_spec in catalogo["documentos"]:
+        doc_id = doc_spec["id"]
+        raw_items = grupos_raw.get(doc_id, [])
+        if not raw_items:
+            instancias_por_doc[doc_id] = []
+            continue
+
+        if doc_spec.get("permite_multiples", False):
+            instancias, advs = dividir_instancias_multiples(doc_spec, raw_items)
+            advertencias_generales.extend(advs)
+        else:
+            ordenados = ordenar_paginas_documento(raw_items)
+            instancias = [(doc_spec["nombre_archivo"], ordenados)]
+
+        instancias_por_doc[doc_id] = instancias
+        for nombre_arch, inst_items in instancias:
+            archivos_a_generar.append((doc_id, nombre_arch, inst_items))
+
+    # Agrupar Otros documentos.pdf
+    otros_id = catalogo["otros_documentos"]["id"]
+    otros_items = sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index)
+    if otros_items:
+        archivos_a_generar.append(
+            (otros_id, catalogo["otros_documentos"]["nombre_archivo"], otros_items)
+        )
+
+    # Coherencia entre #9 (Acta recibido), #10 (Orden de pago) y #11 (Egreso)
+    n_rec = len(instancias_por_doc.get("acta_recibido", []))
+    n_ord = len(instancias_por_doc.get("orden_pago", []))
+    n_egr = len(instancias_por_doc.get("egreso", []))
+    if max(n_rec, n_ord, n_egr) > 1 and len({n_rec, n_ord, n_egr}) > 1:
+        advertencias_generales.append(
+            f"Cantidad desigual en documentos de pago/egreso: se encontraron "
+            f"{n_rec} Acta(s) de recibido a satisfacción, {n_ord} Orden(es) de pago y {n_egr} Egreso(s). "
+            "Revisa si falta alguno de los soportes de algún pago."
+        )
+
+    # Paso 4: Verificar firmas con OpenCV en CADA documento e instancia (+ Ollama solo si dudosa)
+    notificar(0.80, "Verificando firmas con OpenCV...")
+    llamadas_ollama_firmas = 0
+    auditorias: list[Any] = []
+
+    for doc_spec in catalogo["documentos"]:
+        doc_id = doc_spec["id"]
+        instancias = instancias_por_doc.get(doc_id, [])
+        firmas_doc: list[SignatureCheckResult] = []
+
+        for nombre_arch, inst_items in instancias:
+            if not inst_items:
+                continue
+            ultima_pagina_info, _ = inst_items[-1]
+            num_pag_doc = len(inst_items)
+
+            for firma_spec in doc_spec.get("firmas", []):
+                sig_res = verificar_firma_en_pagina(
+                    page=ultima_pagina_info,
+                    doc_id=doc_id,
+                    doc_archivo=nombre_arch,
+                    firma_spec=firma_spec,
+                    pagina_documento=num_pag_doc,
+                )
+                if sig_res.estado == "DUDOSO" and ollama_activo and ollama_para_firmas:
+                    notificar(
+                        0.85,
+                        f"Confirmando firma dudosa con Ollama ({nombre_arch} - {sig_res.rol})...",
+                    )
+                    sig_res = verificar_firma_con_ollama(
+                        sig_res, ollama_url, ollama_modelo, timeout=ollama_timeout
+                    )
+                    llamadas_ollama_firmas += 1
+                firmas_doc.append(sig_res)
+
+        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+
+    # Paso 5: Ensamblar los PDFs finales sin pérdida (incluso si algún doc tiene faltantes o le falta firma)
+    notificar(0.92, "Generando PDFs organizados y renombrados...")
+    ensamblar_pdfs_contrato(
+        carpeta_contrato=carpeta_contrato,
+        archivos_a_generar=archivos_a_generar,
+        limpiar_carpeta_destino=True,
+    )
+
+    # Paso 6: Generar y guardar reporte final
+    notificar(0.97, "Generando checklist y resumen de revisión...")
+    rotadas_total = sum(1 for p in pages if p.rotation_applied % 360 != 0)
+
+    report = ContractReport(
+        carpeta_contrato=str(carpeta_contrato),
+        fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        pdfs_entrada=[p.name for p in archivos_entrada],
+        total_paginas_entrada=len(pages),
+        documentos_auditoria=auditorias,
+        otros_documentos_paginas=len(otros_items),
+        otros_documentos_archivo=(
+            catalogo["otros_documentos"]["nombre_archivo"] if otros_items else None
+        ),
+        paginas_rotadas_total=rotadas_total,
+        llamadas_ollama_clasificacion=llamadas_ollama_clasif,
+        llamadas_ollama_firmas=llamadas_ollama_firmas,
+        ollama_estado=ollama_estado,
+        paginas_en_blanco_omitidas=paginas_en_blanco,
+        fotos_convertidas=fotos_convertidas,
+        duracion_segundos=time.time() - t0,
+        validacion_contexto=validacion_ctx,
+        advertencias_generales=advertencias_generales,
+    )
+
+    guardar_reportes(carpeta_contrato, report)
+    notificar(1.0, "¡Proceso completado!")
+    return report

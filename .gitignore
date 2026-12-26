@@ -1,0 +1,28 @@
+# Entornos virtuales y caché de Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Configuración local de cada computador (rutas propias)
+config.json
+.env
+
+# Protección de privacidad: NUNCA subir documentos reales ni muestras con datos de colegios
+muestra/
+instituciones/
+_muestras/
+_pruebas_tmp/
+*.pdf
+*.PDF
+resumen_revision.json
+resumen_revision.html
+
+# Archivos temporales del sistema y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

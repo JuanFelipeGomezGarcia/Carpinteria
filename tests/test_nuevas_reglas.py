@@ -1,0 +1,288 @@
+"""Pruebas de nuevas reglas: múltiples egresos (#9, #10, #11), validación colegio/vigencia y checklist."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+
+import pymupdf as fitz
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.config_manager import load_catalog, load_config
+from core.pipeline import organizar_contrato
+
+MUESTRA_CONTRATO = ROOT / "muestra" / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14"
+TMP_DIR = ROOT / "_pruebas_tmp_reglas"
+
+
+def _crear_copia_segundo_pago(
+    src_pdf: Path,
+    dst_pdf: Path,
+    nuevo_num_texto: str,
+    nuevo_valor_texto: str,
+    borrar_firma: bool = False,
+) -> None:
+    """Genera una copia realista de un segundo pago (con distinto N° y fecha/valor)."""
+    with fitz.open(src_pdf) as doc:
+        pg = doc[0]
+        r = pg.rect
+        # Si es texto nativo (#9 o #10), redactar realmente "015" y escribir "016"
+        insts = pg.search_for("015")
+        if insts:
+            for rect_015 in insts:
+                pg.add_redact_annot(rect_015, text=nuevo_num_texto, fill=(1, 1, 1), fontsize=10)
+            pg.apply_redactions()
+        else:
+            # Escaneado (#11 Egreso): cubrir "015" en el título y escribir "016", luego rasterizar como escaneo real
+            pg.draw_rect(
+                fitz.Rect(r.width * 0.54, r.height * 0.155, r.width * 0.65, r.height * 0.185),
+                color=(1, 1, 1),
+                fill=(1, 1, 1),
+            )
+            pg.insert_text(
+                fitz.Point(r.width * 0.555, r.height * 0.176),
+                nuevo_num_texto,
+                fontsize=11,
+                color=(0, 0, 0),
+            )
+            pix = pg.get_pixmap(matrix=fitz.Matrix(150 / 72.0, 150 / 72.0), alpha=False)
+            out = fitz.open()
+            npag = out.new_page(width=r.width, height=r.height)
+            npag.insert_image(npag.rect, stream=pix.tobytes("jpeg"))
+            out.save(dst_pdf)
+            out.close()
+            return
+
+        if borrar_firma:
+            # Tapar la firma del rector en Orden de pago 2
+            pg.draw_rect(
+                fitz.Rect(r.width * 0.25, r.height * 0.60, r.width * 0.70, r.height * 0.70),
+                color=(1, 1, 1),
+                fill=(1, 1, 1),
+            )
+
+        doc.save(dst_pdf)
+
+
+def run_tests() -> None:
+    if TMP_DIR.exists():
+        shutil.rmtree(TMP_DIR)
+
+    # =========================================================================
+    # TEST 1: Múltiples egresos (#9 x2, #10 x2 con 2da sin firma, #11 x2)
+    #         + #12 y #13 conservando numeración + Colegio/Vigencia CORRECTOS
+    # =========================================================================
+    print("\n=== TEST 1: MULTIPLES EGRESOS + COLEGIO/VIGENCIA CORRECTOS ===")
+    dir1 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14"
+    dir1.mkdir(parents=True, exist_ok=True)
+
+    # Copiar #9, #10, #11, #13 (y 1ra+última o todas de #12)
+    for nombre in (
+        "9 Acta de recibido a satisfaccion.pdf",
+        "10 Orden de pago.pdf",
+        "11 Egreso.pdf",
+        "13 Certificación publicación.pdf",
+    ):
+        shutil.copy2(MUESTRA_CONTRATO / nombre, dir1 / f"raw_{nombre}")
+
+    # Crear segundo juego de pago (N° 016) - Orden de pago 2 SIN FIRMA
+    _crear_copia_segundo_pago(
+        MUESTRA_CONTRATO / "9 Acta de recibido a satisfaccion.pdf",
+        dir1 / "raw_recibido_pago2.pdf",
+        nuevo_num_texto="016",
+        nuevo_valor_texto="$ 4.000.000,00",
+        borrar_firma=False,
+    )
+    _crear_copia_segundo_pago(
+        MUESTRA_CONTRATO / "10 Orden de pago.pdf",
+        dir1 / "raw_orden_pago2.pdf",
+        nuevo_num_texto="016",
+        nuevo_valor_texto="$ 4.000.000,00",
+        borrar_firma=True,
+    )
+    _crear_copia_segundo_pago(
+        MUESTRA_CONTRATO / "11 Egreso.pdf",
+        dir1 / "raw_egreso_pago2.pdf",
+        nuevo_num_texto="016",
+        nuevo_valor_texto="$ 4.000.000,00",
+        borrar_firma=False,
+    )
+
+    cfg = load_config()
+    cfg["ollama_habilitado"] = False
+    cat = load_catalog()
+
+    rep1 = organizar_contrato(
+        dir1,
+        cfg,
+        cat,
+        colegio_esperado="IE San Francisco",
+        vigencia_esperada="2026",
+    )
+
+    generados = sorted(p.name for p in dir1.glob("*.pdf"))
+    print("Archivos generados:", generados)
+    print("Contexto:", rep1.validacion_contexto)
+    print("Advertencias generales:", rep1.advertencias_generales)
+
+    for d in rep1.documentos_auditoria:
+        if d.numero >= 9:
+            print(
+                f"  [{'OK' if d.cumple_todo else 'NO'}] #{d.numero:02d} "
+                f"archivos={d.archivos_generados} | {d.resumen_estado_corto}"
+            )
+
+    assert "9 Acta de recibido a satisfaccion 1.pdf" in generados
+    assert "9 Acta de recibido a satisfaccion 2.pdf" in generados
+    assert "10 Orden de pago 1.pdf" in generados
+    assert "10 Orden de pago 2.pdf" in generados  # Ordenado incluso sin firma!
+    assert "11 Egreso 1.pdf" in generados
+    assert "11 Egreso 2.pdf" in generados
+    assert "13 Certificación publicación.pdf" in generados  # Numeración intacta!
+
+    assert rep1.validacion_contexto.colegio_coincide is True
+    assert rep1.validacion_contexto.vigencia_coincide is True
+    assert rep1.validacion_contexto.warning_colegio is None
+    assert rep1.validacion_contexto.warning_vigencia is None
+
+    by_id = {d.doc_id: d for d in rep1.documentos_auditoria}
+    assert by_id["acta_recibido"].cumple_todo is True
+    assert by_id["orden_pago"].cumple_todo is False  # Por falta de firma en Orden de pago 2
+    assert any(f.doc_archivo == "10 Orden de pago 2.pdf" and f.estado == "SIN_FIRMA" for f in by_id["orden_pago"].firmas)
+    assert by_id["egreso"].cumple_todo is True
+    assert by_id["certificacion_publicacion"].cumple_todo is True
+    print(">>> TEST 1 PASADO AL 100% <<<")
+
+    # =========================================================================
+    # TEST 2: Colegio y Vigencia EQUIVOCADOS (warning, pero igual organiza)
+    #         + Desbalance entre #9 (x1) y #10/#11 (x2)
+    # =========================================================================
+    print("\n=== TEST 2: WARNING COLEGIO/VIGENCIA + DESBALANCE DE EGRESOS ===")
+    dir2 = TMP_DIR / "IE Santa Teresita" / "2025" / "Contratos" / "Contrato 99"
+    dir2.mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(MUESTRA_CONTRATO / "1 CDP.pdf", dir2 / "cdp.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "9 Acta de recibido a satisfaccion.pdf", dir2 / "rec1.pdf")
+    shutil.copy2(MUESTRA_CONTRATO / "10 Orden de pago.pdf", dir2 / "ord1.pdf")
+    _crear_copia_segundo_pago(
+        MUESTRA_CONTRATO / "10 Orden de pago.pdf",
+        dir2 / "ord2.pdf",
+        nuevo_num_texto="016",
+        nuevo_valor_texto="$ 4.000.000,00",
+        borrar_firma=False,
+    )
+
+    rep2 = organizar_contrato(
+        dir2,
+        cfg,
+        cat,
+        colegio_esperado="IE Santa Teresita",
+        vigencia_esperada="2025",
+    )
+
+    generados2 = sorted(p.name for p in dir2.glob("*.pdf"))
+    print("Archivos generados Test 2:", generados2)
+    print("Warning colegio:", rep2.validacion_contexto.warning_colegio)
+    print("Warning vigencia:", rep2.validacion_contexto.warning_vigencia)
+    print("Advertencias generales:", rep2.advertencias_generales)
+
+    assert rep2.validacion_contexto.colegio_coincide is False
+    assert rep2.validacion_contexto.warning_colegio is not None
+    assert rep2.validacion_contexto.vigencia_coincide is False
+    assert rep2.validacion_contexto.warning_vigencia is not None
+    assert rep2.validacion_contexto.contrato_coincide is False
+    assert rep2.validacion_contexto.warning_contrato is not None
+    assert any("Cantidad desigual" in a for a in rep2.advertencias_generales)
+    # A pesar de los warnings, igual organizó los archivos!
+    assert "1 CDP.pdf" in generados2
+    assert "9 Acta de recibido a satisfaccion.pdf" in generados2
+    assert "10 Orden de pago 1.pdf" in generados2
+    assert "10 Orden de pago 2.pdf" in generados2
+    print(">>> TEST 2 PASADO AL 100% <<<")
+
+    # =========================================================================
+    # TEST 3: Página 100% en blanco + Foto JPG girada 90° de WhatsApp -> PDF
+    #         + Carpeta con nombre "Vigencia 2026"
+    # =========================================================================
+    print("\n=== TEST 3: PAGINA 100% EN BLANCO + FOTO JPG GIRADA + VIGENCIA 2026 ===")
+    dir3 = TMP_DIR / "IE San Francisco" / "Vigencia 2026" / "Contratos" / "Contrato 14"
+    dir3.mkdir(parents=True, exist_ok=True)
+
+    # Crear un PDF con 1 CDP + 1 página 100% en blanco pegada al final
+    with fitz.open(MUESTRA_CONTRATO / "1 CDP.pdf") as src:
+        out = fitz.open()
+        out.insert_pdf(src)
+        out.new_page(width=595, height=842)  # Página 100% en blanco
+        out.save(dir3 / "cdp_con_blanco.pdf")
+        out.close()
+
+    # Exportar 7 Acta inicio.pdf como foto JPG rotada 90° (simulando foto de WhatsApp)
+    with fitz.open(MUESTRA_CONTRATO / "7 Acta inicio.pdf") as src:
+        mat = fitz.Matrix(150 / 72.0, 150 / 72.0).prerotate(90)
+        pix = src[0].get_pixmap(matrix=mat, alpha=False)
+        (dir3 / "foto_whatsapp_acta_inicio.jpg").write_bytes(pix.tobytes("jpeg"))
+
+    rep3 = organizar_contrato(
+        dir3,
+        cfg,
+        cat,
+        colegio_esperado="IE San Francisco",
+        vigencia_esperada="Vigencia 2026",
+        contrato_esperado="Contrato 14",
+    )
+    generados3 = sorted(p.name for p in dir3.glob("*.pdf"))
+    fotos_restantes = list(dir3.glob("*.jpg"))
+    print("Archivos PDF generados Test 3:", generados3, "| Fotos sueltas restantes:", fotos_restantes)
+    print(
+        f"En blanco omitidas={rep3.paginas_en_blanco_omitidas} | "
+        f"Fotos convertidas={rep3.fotos_convertidas} | Rotadas={rep3.paginas_rotadas_total}"
+    )
+    print("Contexto Test 3:", rep3.validacion_contexto)
+
+    assert rep3.paginas_en_blanco_omitidas == 1
+    assert rep3.fotos_convertidas == 1
+    assert rep3.paginas_rotadas_total == 1
+    assert "1 CDP.pdf" in generados3
+    assert "7 Acta inicio.pdf" in generados3
+    assert "Otros documentos.pdf" not in generados3  # La hoja en blanco NO cayó a Otros documentos!
+    assert len(fotos_restantes) == 0  # La foto suelta quedó respaldada en _originales y convertida a PDF
+    assert rep3.validacion_contexto.colegio_coincide is True
+    assert rep3.validacion_contexto.vigencia_coincide is True
+    assert rep3.validacion_contexto.contrato_coincide is True
+    by_id3 = {d.doc_id: d for d in rep3.documentos_auditoria}
+    assert by_id3["cdp"].cumple_todo is True
+    assert by_id3["acta_inicio"].cumple_todo is True
+    print(">>> TEST 3 PASADO AL 100% <<<")
+
+    # =========================================================================
+    # TEST 4: PDF protegido con contraseña -> aborta con alerta sin tocar carpeta
+    # =========================================================================
+    print("\n=== TEST 4: PDF CON CONTRASENA (ALERTA Y NO TOCA CARPETA) ===")
+    dir4 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14_pass"
+    dir4.mkdir(parents=True, exist_ok=True)
+    with fitz.open(MUESTRA_CONTRATO / "1 CDP.pdf") as src:
+        src.save(
+            dir4 / "protegido.pdf",
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            user_pw="secreto123",
+            owner_pw="dueno123",
+        )
+
+    rep4 = organizar_contrato(dir4, cfg, cat)
+    print("Errores Test 4:", rep4.errores)
+    assert len(rep4.errores) == 1
+    assert "contraseña" in rep4.errores[0].lower()
+    assert (dir4 / "protegido.pdf").exists()
+    assert not (dir4 / "_originales").exists()  # No tocó nada al fallar acceso
+    print(">>> TEST 4 PASADO AL 100% <<<")
+
+
+if __name__ == "__main__":
+    try:
+        run_tests()
+    finally:
+        if TMP_DIR.exists():
+            shutil.rmtree(TMP_DIR, ignore_errors=True)

@@ -1,0 +1,11 @@
+{
+  "ruta_instituciones": "D:\\Carpintería\\muestra",
+  "ollama_habilitado": true,
+  "ollama_url": "http://localhost:11434",
+  "ollama_modelo": "qwen2.5vl:3b",
+  "ollama_timeout_segundos": 90,
+  "usar_ollama_para_firmas_dudosas": true,
+  "usar_ollama_para_clasificacion_dudosa": true,
+  "dpi_ocr": 150,
+  "umbral_confianza_clasificacion": 0.65
+}

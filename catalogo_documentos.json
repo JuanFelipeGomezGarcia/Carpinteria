@@ -1,0 +1,785 @@
+{
+  "version": "1.0",
+  "descripcion": "Catálogo maestro de los 13 documentos contractuales de instituciones educativas + Otros documentos.",
+  "otros_documentos": {
+    "id": "otros_documentos",
+    "nombre_archivo": "Otros documentos.pdf",
+    "descripcion": "Documentos de soporte sin numeración (ej. CDT / Disponibilidad de Tesorería, Certificado de Inhabilidades e Incompatibilidades, RUT, cédula, factura, seguridad social, cotizaciones, pólizas)."
+  },
+  "documentos": [
+    {
+      "numero": 1,
+      "id": "cdp",
+      "nombre": "CDP (Certificado de Disponibilidad Presupuestal)",
+      "nombre_archivo": "1 CDP.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "CERTIFICADO\\s+DE\\s+DISPONIBILIDAD\\s+PRESUPUESTAL"
+      ],
+      "palabras_clave": [
+        "DATOS DEL CDP",
+        "FECHA CDP",
+        "DISPONIBILIDAD PRESUPUESTAL",
+        "EXISTE DISPONIBILIDAD PRESUPUESTAL"
+      ],
+      "palabras_excluyentes": [
+        "TESORERIA",
+        "REGISTRO PRESUPUESTAL",
+        "PUBLICACION DEL PROCESO"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido CDP",
+          "obligatoria": true,
+          "patrones": ["DISPONIBILIDAD\\s+PRESUPUESTAL", "DATOS\\s+DEL\\s+CDP"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "PAGADORA",
+          "etiquetas": ["PAGADORA", "PAGADOR", "TESORERA", "TESORERO"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 2,
+      "id": "estudio_previo",
+      "nombre": "Estudio previo de oportunidad y conveniencia",
+      "nombre_archivo": "2 Estudio previo.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 3,
+      "paginas_esperadas_max": 6,
+      "patrones_titulo": [
+        "ESTUDIO\\s+PREVIO\\s+DE\\s+OPORTUNIDAD\\s+Y\\s+CONVENIENCIA",
+        "ESTUDIOS?\\s+PREVIOS?"
+      ],
+      "palabras_clave": [
+        "DESCRIPCION DE LA NECESIDAD",
+        "OBJETO A CONTRATAR",
+        "OBLIGACIONES DEL CONTRATISTA",
+        "VALOR ESTIMADO DEL CONTRATO",
+        "APROPIACION PRESUPUESTAL DEL CONTRATO",
+        "CLASIFICACION UNSPSC",
+        "MODALIDAD DE SELECCION",
+        "CRITERIOS PARA SELECCIONAR",
+        "LIQUIDACION DEL CONTRATO"
+      ],
+      "palabras_excluyentes": [],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "1. Descripción de la necesidad",
+          "obligatoria": true,
+          "patrones": ["1\\.?\\s*DESCRIPCION\\s+DE\\s+LA\\s+NECESIDAD"]
+        },
+        {
+          "orden": 2,
+          "nombre": "2. Objeto a contratar",
+          "obligatoria": true,
+          "patrones": ["2\\.?\\s*OBJETO\\s+A\\s+CONTRATAR"]
+        },
+        {
+          "orden": 3,
+          "nombre": "3. Obligaciones del contratista",
+          "obligatoria": true,
+          "patrones": ["3\\.?\\s*OBLIGACIONES\\s+DEL\\s+CONTRATISTA"]
+        },
+        {
+          "orden": 4,
+          "nombre": "4. Valor estimado",
+          "obligatoria": true,
+          "patrones": ["4\\.?\\s*VALOR\\s+ESTIMADO", "VALOR\\s+DEL\\s+CONTRATO\\s+Y\\s+JUSTIFICACION", "TENDRA\\s+UN\\s+VALOR\\s+ESTIMADO"]
+        },
+        {
+          "orden": 5,
+          "nombre": "5. Forma de pago",
+          "obligatoria": true,
+          "patrones": ["5\\.?\\s*FORMA\\s+DE\\s+PAGO", "FORMA\\s+DE\\s+PAGO\\s+DEL\\s+CONTRATO"]
+        },
+        {
+          "orden": 6,
+          "nombre": "6. Apropiación presupuestal",
+          "obligatoria": true,
+          "patrones": ["6\\.?\\s*APROPIACION\\s+PRESUPUESTAL"]
+        },
+        {
+          "orden": 7,
+          "nombre": "7. Clasificación UNSPSC",
+          "obligatoria": true,
+          "patrones": ["7\\.?\\s*CLASIFICACION\\s+UNSPSC"]
+        },
+        {
+          "orden": 8,
+          "nombre": "8. Duración del contrato",
+          "obligatoria": true,
+          "patrones": ["8\\.?\\s*DURACION\\s+DEL\\s+CONTRATO"]
+        },
+        {
+          "orden": 9,
+          "nombre": "9. Lugar de ejecución",
+          "obligatoria": true,
+          "patrones": ["9\\.?\\s*LUGAR\\s+DE\\s+EJECUCION"]
+        },
+        {
+          "orden": 10,
+          "nombre": "10. Modalidad de selección",
+          "obligatoria": true,
+          "patrones": ["10\\.?\\s*MODALIDAD\\s+DE\\s+SELECCION", "MODALIDAD\\s+DE\\s+REGIMEN\\s+ESPECIAL", "FUNDAMENTOS\\s+JURIDICOS"]
+        },
+        {
+          "orden": 11,
+          "nombre": "11. Criterios para seleccionar",
+          "obligatoria": true,
+          "patrones": ["11\\.?\\s*CRITERIOS\\s+PARA\\s+SELECCIONAR", "LEY\\s+715\\s+DEL\\s+21"]
+        },
+        {
+          "orden": 12,
+          "nombre": "12. Supervisión del contrato",
+          "obligatoria": true,
+          "patrones": ["12\\.?\\s*SUPERVISION\\s+DEL\\s+CONTRATO"]
+        },
+        {
+          "orden": 13,
+          "nombre": "13. Garantías",
+          "obligatoria": true,
+          "patrones": ["13\\.?\\s*GARANTIAS", "LAS\\s+GARANTIAS\\s+NO\\s+SERAN\\s+OBLIGATORIAS"]
+        },
+        {
+          "orden": 14,
+          "nombre": "14. Multas",
+          "obligatoria": true,
+          "patrones": ["14\\.?\\s*MULTAS"]
+        },
+        {
+          "orden": 15,
+          "nombre": "15. Liquidación del contrato",
+          "obligatoria": true,
+          "patrones": ["15\\.?\\s*LIQUIDACION\\s+DEL\\s+CONTRATO"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 3,
+      "id": "resolucion_adjudicacion",
+      "nombre": "Resolución de adjudicación",
+      "nombre_archivo": "3 Resolucion adjudicacion.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 2,
+      "paginas_esperadas_max": 3,
+      "patrones_titulo": [
+        "RESOLUCION\\s+DE\\s+ADJUDICACION\\s+DEL\\s+CONTRATO",
+        "RESOLUCION\\s+DE\\s+ADJUDICACION"
+      ],
+      "palabras_clave": [
+        "POR MEDIO DE LA CUAL SE ADJUDICA",
+        "EL RECTOR DE LA INSTITUCION",
+        "CONSIDERANDO",
+        "RESUELVE",
+        "ARTICULO PRIMERO",
+        "COMUNIQUESE Y CUMPLASE"
+      ],
+      "palabras_excluyentes": [],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Considerando y Artículo Primero",
+          "obligatoria": true,
+          "patrones": ["CONSIDERANDO", "ARTICULO\\s+PRIMERO"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Artículo Segundo a Cuarto y Cúmplase",
+          "obligatoria": true,
+          "patrones": ["ARTICULO\\s+SEGUNDO", "COMUNIQUESE\\s+Y\\s+CUMPLASE"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 4,
+      "id": "contrato",
+      "nombre": "Contrato",
+      "nombre_archivo": "4 Contrato.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 4,
+      "paginas_esperadas_max": 7,
+      "patrones_titulo": [
+        "(?:^|\\n)\\s*CONTRATO\\s+N[°ºO\\.]?\\s*\\d+"
+      ],
+      "palabras_clave": [
+        "DATOS DEL CONTRATANTE",
+        "DATOS DEL CONTRATISTA",
+        "CLAUSULA PRIMERA",
+        "CLAUSULA SEGUNDA",
+        "CLAUSULA TERCERA",
+        "CLAUSULA CUARTA",
+        "CLAUSULA QUINTA",
+        "CLAUSULA SEXTA",
+        "CLAUSULA SEPTIMA",
+        "CLAUSULA OCTAVA",
+        "CLAUSULA NOVENA",
+        "CLAUSULA DECIMA",
+        "CLAUSULA UNDECIMA",
+        "CLAUSULA DUODECIMA",
+        "CLAUSULA DECIMOTERCERA",
+        "CLAUSULA DECIMOCUARTA",
+        "CLAUSULA DECIMOQUINTA",
+        "CLAUSULA DECIMOSEXTA",
+        "CLAUSULA DECIMOSEPTIMA",
+        "CLAUSULA DECIMOCTAVA"
+      ],
+      "palabras_excluyentes": [
+        "RESOLUCION DE ADJUDICACION",
+        "DESIGNACION DE SUPERVISOR",
+        "ACTA DE INICIO",
+        "INFORME DE SUPERVISION",
+        "ACTA DE LIQUIDACION",
+        "ESTUDIO PREVIO",
+        "CERTIFICADO DE PUBLICACION"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Cláusula Primera - Objeto",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+PRIMERA", "DATOS\\s+DEL\\s+CONTRATANTE", "CELEBRAN\\s+EL\\s+PRESENTE\\s+CONTRATO"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Cláusula Segunda - Obligaciones contratista",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+SEGUNDA", "SEGUNDA\\s*-\\s*OBLIGACIONES", "CALIDAD\\s+CARACTERISTICAS\\s+TECNICAS"]
+        },
+        {
+          "orden": 3,
+          "nombre": "Cláusula Tercera - Obligaciones contratante",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+TERCERA", "OBLIGACIONES\\s+DEL\\s+CONTRATANTE", "PRESTAR\\s+SU\\s+COLABORACION"]
+        },
+        {
+          "orden": 4,
+          "nombre": "Cláusula Cuarta - Responsabilidad",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+CUARTA", "RESPONSABLE\\s+POR\\s+EL\\s+CUMPLIMIENTO\\s+DEL\\s+OBJETO"]
+        },
+        {
+          "orden": 5,
+          "nombre": "Cláusula Quinta - Confidencialidad",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+QUINTA", "QUINTA\\s*-\\s*CONFIDENCIAL", "MANTENER\\s+LA\\s+CONFIDENCIALIDAD"]
+        },
+        {
+          "orden": 6,
+          "nombre": "Cláusula Sexta - Valor y forma de pago",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+SEXTA", "VALOR\\s+DEL\\s+PRESENTE\\s+CONTRATO\\s+CORRESPONDE"]
+        },
+        {
+          "orden": 7,
+          "nombre": "Cláusula Séptima - Duración",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+SEPTIMA", "PRESENTE\\s+CONTRATO\\s+TENDRA\\s+UNA\\s+DURACION"]
+        },
+        {
+          "orden": 8,
+          "nombre": "Cláusula Octava - Apropiación presupuestal",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+OCTAVA", "OCTAVA\\s*-\\s*APROPIACION", "ESTA\\s+SUJETO\\s+AL\\s+REGISTRO\\s+PRESUPUESTAL"]
+        },
+        {
+          "orden": 9,
+          "nombre": "Cláusula Novena - Clasificación UNSPSC",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+NOVENA", "NOVENA\\s*-\\s*CLASIFICACION", "PLAN\\s+ANUAL\\s+DE\\s+ADQUISICIONES\\s+DE\\s+LA\\s+ENTIDAD"]
+        },
+        {
+          "orden": 10,
+          "nombre": "Cláusula Décima - Perfeccionamiento",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMA(?!\\w)", "REQUIERE\\s+PARA\\s+SU\\s+PERFECCIONAMIENTO"]
+        },
+        {
+          "orden": 11,
+          "nombre": "Cláusula Undécima - Lugar de ejecución",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+UNDECIMA", "ACTIVIDADES\\s+PREVISTAS\\s+EN\\s+EL\\s+PRESENTE\\s+CONTRATO\\s+SE\\s+DESARROLLARAN"]
+        },
+        {
+          "orden": 12,
+          "nombre": "Cláusula Duodécima - Supervisor",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DUODECIMA", "DUODECIMA\\s*-\\s*SUPERVISOR", "SUPERVISION\\s+DE\\s+LA\\s+EJECUCION\\s+Y\\s+CUMPLIMIENTO"]
+        },
+        {
+          "orden": 13,
+          "nombre": "Cláusula Decimotercera - Multas",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*TERCERA", "DECIMOTERCERA\\s*-\\s*MULTAS", "IMPONER\\s+UNA\\s+MULTA\\s+DE\\s+HASTA"]
+        },
+        {
+          "orden": 14,
+          "nombre": "Cláusula Decimocuarta - Cesión",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*CUARTA", "NO\\s+PUEDE\\s+CEDER\\s+PARCIAL\\s+NI\\s+TOTALMENTE"]
+        },
+        {
+          "orden": 15,
+          "nombre": "Cláusula Decimoquinta - Indemnidad",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*QUINTA", "OBLIGA\\s+A\\s+INDEMNIZAR\\s+A\\s+LA\\s+ENTIDAD"]
+        },
+        {
+          "orden": 16,
+          "nombre": "Cláusula Decimosexta - Fuerza mayor",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEXTA", "QUEDAN\\s+EXONERADAS\\s+DE\\s+RESPONSABILIDAD"]
+        },
+        {
+          "orden": 17,
+          "nombre": "Cláusula Decimoséptima - Controversias",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEPTIMA", "CONTROVERSIAS\\s+O\\s+DIFERENCIAS\\s+QUE\\s+SURJAN"]
+        },
+        {
+          "orden": 18,
+          "nombre": "Cláusula Decimoctava - Notificaciones",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*CTAVA", "CLAUSULA\\s+DECIMO\\s*OCTAVA", "PECIMOCTAVA", "AVISOS\\s+SOLICITUDES\\s+COMUNICACIONES"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "CONTRATISTA",
+          "etiquetas": ["CONTRATISTA"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 5,
+      "id": "rp",
+      "nombre": "RP (Certificado de Registro Presupuestal)",
+      "nombre_archivo": "5 RP.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "CERTIFICADO\\s+DE\\s+REGISTRO\\s+PRESUPUESTAL"
+      ],
+      "palabras_clave": [
+        "REGISTRO PRESUPUESTAL DEL COMPROMISO",
+        "DATOS DEL COMPROMISO",
+        "AFECTANDO LA FUENTE DE INGRESO"
+      ],
+      "palabras_excluyentes": [
+        "DISPONIBILIDAD PRESUPUESTAL",
+        "TESORERIA",
+        "PUBLICACION"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido RP",
+          "obligatoria": true,
+          "patrones": ["REGISTRO\\s+PRESUPUESTAL"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "PAGADORA",
+          "etiquetas": ["PAGADORA", "PAGADOR", "TESORERA", "TESORERO"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 6,
+      "id": "designacion_supervision",
+      "nombre": "Designación de supervisión",
+      "nombre_archivo": "6 Designacion de supervision.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 2,
+      "paginas_esperadas_max": 4,
+      "patrones_titulo": [
+        "DESIGNACION\\s+DE\\s+SUPERVISOR\\s+DEL\\s+CONTRATO",
+        "DESIGNACION\\s+DE\\s+SUPERVISION"
+      ],
+      "palabras_clave": [
+        "HA SIDO DESIGNADO COMO SUPERVISOR",
+        "ALCANCE DE LA ACTIVIDAD DE SUPERVISION",
+        "MANUAL DE SUPERVISION DE CONTRATOS",
+        "ARTICULO 83 DE LA LEY 1474"
+      ],
+      "palabras_excluyentes": [],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Comunicación y Datos del contrato",
+          "obligatoria": true,
+          "patrones": ["DESIGNADO\\s+COMO\\s+SUPERVISOR", "DATOS\\s+DEL\\s+CONTRATO"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Alcance de la actividad de supervisión",
+          "obligatoria": true,
+          "patrones": ["ALCANCE\\s+DE\\s+LA\\s+ACTIVIDAD\\s+DE\\s+SUPERVISION", "ARTICULO\\s+84"]
+        },
+        {
+          "orden": 3,
+          "nombre": "Cierre y Atentamente",
+          "obligatoria": true,
+          "patrones": ["MANUAL\\s+DE\\s+SUPERVISION", "ATENTAMENTE"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 7,
+      "id": "acta_inicio",
+      "nombre": "Acta de inicio",
+      "nombre_archivo": "7 Acta inicio.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "ACTA\\s+DE\\s+INICIO\\s+DEL\\s+CONTRATO",
+        "ACTA\\s+DE\\s+INICIO"
+      ],
+      "palabras_clave": [
+        "DAR INICIO A LA EJECUCION DEL CONTRATO",
+        "SE REUNIERON DE UNA PARTE",
+        "DATOS DEL CONTRATO"
+      ],
+      "palabras_excluyentes": [
+        "ACTA DE LIQUIDACION",
+        "ACTA DE RECIBIDO"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido Acta de Inicio",
+          "obligatoria": true,
+          "patrones": ["ACTA\\s+DE\\s+INICIO"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "SUPERVISORA",
+          "etiquetas": ["SUPERVISORA", "SUPERVISOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "CONTRATISTA",
+          "etiquetas": ["CONTRATISTA"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 8,
+      "id": "informe_supervision",
+      "nombre": "Informe de supervisión",
+      "nombre_archivo": "8 Informe supervision.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 2,
+      "paginas_esperadas_max": 3,
+      "patrones_titulo": [
+        "INFORME\\s+DE\\s+SUPERVISION\\s+DEL\\s+CONTRATO",
+        "INFORME\\s+DE\\s+SUPERVISION"
+      ],
+      "palabras_clave": [
+        "ACTIVIDADES REALIZADAS EN LA SUPERVISION",
+        "MATRIZ DE RIESGO DEL CONTRATO",
+        "ESTADO DE EJECUCION DEL CONTRATO",
+        "ESTADO FINANCIERO DEL CONTRATO",
+        "COMENTARIOS FINALES"
+      ],
+      "palabras_excluyentes": [
+        "ACTA DE LIQUIDACION"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Actividades realizadas y seguridad social",
+          "obligatoria": true,
+          "patrones": ["ACTIVIDADES\\s+REALIZADAS\\s+EN\\s+LA\\s+SUPERVISION", "MATRIZ\\s+DE\\s+RIESGO"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Estado de ejecución, financiero y comentarios finales",
+          "obligatoria": true,
+          "patrones": ["ESTADO\\s+DE\\s+EJECUCION\\s+DEL\\s+CONTRATO", "COMENTARIOS\\s+FINALES"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "SUPERVISORA",
+          "etiquetas": ["SUPERVISORA", "SUPERVISOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 9,
+      "id": "acta_recibido",
+      "nombre": "Acta de recibido a satisfacción",
+      "nombre_archivo": "9 Acta de recibido a satisfaccion.pdf",
+      "permite_multiples": true,
+      "prefijo_multiple": "9 Acta de recibido a satisfaccion",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "ACTA\\s+DE\\s+RECIBIDO\\s+A\\s+SATISFACCION",
+        "CERTIFICADO\\s+DE\\s+RECIBIDO\\s+A\\s+SATISFACCION",
+        "CONSTANCIA\\s+DE\\s+RECIBIDO\\s+A\\s+SATISFACCION"
+      ],
+      "palabras_clave": [
+        "HACE CONSTAR QUE EL CONTRATISTA HA ENTREGADO A SATISFACCION",
+        "PROCEDER A REALIZAR EL PAGO",
+        "DATOS DEL CONTRATO"
+      ],
+      "palabras_excluyentes": [
+        "ORDEN DE PAGO"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido Recibido a Satisfacción",
+          "obligatoria": true,
+          "patrones": ["ACTA\\s+DE\\s+RECIBIDO\\s+A\\s+SATISFACCION"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "SUPERVISORA",
+          "etiquetas": ["SUPERVISORA", "SUPERVISOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 10,
+      "id": "orden_pago",
+      "nombre": "Orden de pago",
+      "nombre_archivo": "10 Orden de pago.pdf",
+      "permite_multiples": true,
+      "prefijo_multiple": "10 Orden de pago",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "ORDEN\\s+DE\\s+PAGO"
+      ],
+      "palabras_clave": [
+        "ORDENA REALIZAR EL PAGO",
+        "DATOS DEL PAGO",
+        "VALOR A PAGAR"
+      ],
+      "palabras_excluyentes": [
+        "COMPROBANTE DE EGRESO",
+        "ACTA DE RECIBIDO"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido Orden de Pago",
+          "obligatoria": true,
+          "patrones": ["ORDEN\\s+DE\\s+PAGO"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 11,
+      "id": "egreso",
+      "nombre": "Comprobante de egreso",
+      "nombre_archivo": "11 Egreso.pdf",
+      "permite_multiples": true,
+      "prefijo_multiple": "11 Egreso",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "COMPROBANTE\\s+DE\\s+EGRESO"
+      ],
+      "palabras_clave": [
+        "IMPUTACION PRESUPUESTAL",
+        "NETO A PAGAR",
+        "TOTAL FACTURA",
+        "BASE FACTURA"
+      ],
+      "palabras_excluyentes": [
+        "ORDEN DE PAGO"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido Comprobante de Egreso",
+          "obligatoria": true,
+          "patrones": ["COMPROBANTE\\s+DE\\s+EGRESO"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "PAGADORA",
+          "etiquetas": ["PAGADORA", "PAGADOR", "TESORERA", "TESORERO"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "CONTRATISTA",
+          "etiquetas": ["CONTRATISTA"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 12,
+      "id": "acta_liquidacion",
+      "nombre": "Acta de liquidación",
+      "nombre_archivo": "12 Acta liquidacion.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 2,
+      "paginas_esperadas_max": 4,
+      "patrones_titulo": [
+        "ACTA\\s+DE\\s+LIQUIDACION\\s+DEL\\s+CONTRATO",
+        "ACTA\\s+DE\\s+LIQUIDACION\\s+FINAL",
+        "ACTA\\s+DE\\s+LIQUIDACION"
+      ],
+      "palabras_clave": [
+        "LIQUIDAR DE COMUN ACUERDO",
+        "DEJA CONSTANCIA DEL CIERRE DEL EXPEDIENTE CONTRACTUAL",
+        "ACUERDAN:",
+        "ESTADO FINANCIERO DEL CONTRATO"
+      ],
+      "palabras_excluyentes": [],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Datos de contratante, contratista y contrato",
+          "obligatoria": true,
+          "patrones": ["DATOS\\s+DEL\\s+CONTRATANTE", "LOS\\s+SUSCRITOS\\s+CONTRATANTE\\s+Y\\s+CONTRATISTA"]
+        },
+        {
+          "orden": 2,
+          "nombre": "Acuerdan y Cláusulas Primera a Quinta",
+          "obligatoria": true,
+          "patrones": ["ACUERDAN", "LIQUIDAR\\s+DE\\s+COMUN\\s+ACUERDO", "CLAUSULA\\s+QUINTA"]
+        },
+        {
+          "orden": 3,
+          "nombre": "Cláusula Sexta y firmas de cierre",
+          "obligatoria": true,
+          "patrones": ["CLAUSULA\\s+SEXTA", "CIERRE\\s+DEL\\s+EXPEDIENTE"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "RECTOR",
+          "etiquetas": ["RECTOR", "RECTORA", "ORDENADOR DEL GASTO", "ORDENADORA DEL GASTO", "ORDENADOR"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        },
+        {
+          "rol": "CONTRATISTA",
+          "etiquetas": ["CONTRATISTA"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    },
+    {
+      "numero": 13,
+      "id": "certificacion_publicacion",
+      "nombre": "Certificación de publicación",
+      "nombre_archivo": "13 Certificación publicación.pdf",
+      "obligatorio": true,
+      "paginas_esperadas_min": 1,
+      "paginas_esperadas_max": 1,
+      "patrones_titulo": [
+        "CERTIFICADO\\s+DE\\s+PUBLICACION\\s+DEL\\s+PROCESO\\s+CONTRACTUAL",
+        "CERTIFICACION\\s+DE\\s+PUBLICACION"
+      ],
+      "palabras_clave": [
+        "DEBIDAMENTE PUBLICADOS EN LA PLATAFORMA SECOP",
+        "PUBLICACION DEL PROCESO CONTRACTUAL",
+        "DATOS DEL COMPROMISO"
+      ],
+      "palabras_excluyentes": [
+        "DISPONIBILIDAD PRESUPUESTAL",
+        "REGISTRO PRESUPUESTAL",
+        "TESORERIA"
+      ],
+      "secciones_orden": [
+        {
+          "orden": 1,
+          "nombre": "Contenido Certificación de Publicación",
+          "obligatoria": true,
+          "patrones": ["PUBLICACION\\s+DEL\\s+PROCESO", "SECOP"]
+        }
+      ],
+      "firmas": [
+        {
+          "rol": "PAGADORA",
+          "etiquetas": ["PAGADORA", "PAGADOR", "TESORERA", "TESORERO"],
+          "obligatoria": true,
+          "en_pagina": "ultima"
+        }
+      ]
+    }
+  ]
+}
