@@ -9,7 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from core.config_manager import load_catalog, load_config, save_config
+from core.config_manager import limpiar_ruta_usuario, load_catalog, load_config, save_config
 from core.history_manager import cargar_historial, limpiar_historial
 from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
 from core.pipeline import organizar_contrato
@@ -835,12 +835,17 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
             filter_mode="contains",
             key="ind_colegio",
         )
+    vigencia_filtro = str(config.get("vigencia_activa", "2026") or "").strip() or None
     with col2:
-        vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
+        vigencias = (
+            listar_vigencias(ruta_raiz, colegio_sel, vigencia_activa=vigencia_filtro)
+            if colegio_sel
+            else []
+        )
         vigencia_sel = st.selectbox(
             "Vigencia (Año)",
             options=vigencias,
-            index=None,
+            index=0 if len(vigencias) == 1 else None,
             placeholder="Escribe o elige la vigencia…",
             filter_mode="contains",
             disabled=not bool(vigencias),
@@ -1068,12 +1073,17 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 filter_mode="contains",
                 key="lote_colegio",
             )
+        vigencia_filtro = str(config.get("vigencia_activa", "2026") or "").strip() or None
         with c2:
-            vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
+            vigencias = (
+                listar_vigencias(ruta_raiz, colegio_sel, vigencia_activa=vigencia_filtro)
+                if colegio_sel
+                else []
+            )
             vigencia_sel = st.selectbox(
                 "Vigencia (Año)",
                 options=vigencias,
-                index=None,
+                index=0 if len(vigencias) == 1 else None,
                 placeholder="Escribe o elige la vigencia…",
                 filter_mode="contains",
                 disabled=not bool(vigencias),
@@ -1319,85 +1329,115 @@ def main() -> None:
     config = load_config()
     catalogo = load_catalog()
 
+    vigencia_activa = str(config.get("vigencia_activa", "2026") or "").strip()
+    ruta_guardada_str = limpiar_ruta_usuario(str(config.get("ruta_instituciones", "")))
+    ruta_guardada = Path(ruta_guardada_str) if ruta_guardada_str else None
+
     with st.sidebar:
         st.header("Configuración")
-        ruta_inst_input = st.text_input(
-            "Carpeta raíz de instituciones",
-            value=config.get("ruta_instituciones", ""),
-            help="Ruta a la carpeta donde están las carpetas de cada colegio (ej. D:\\Documentos\\instituciones).",
-        )
+        with st.form("cfg_form", border=False):
+            ruta_inst_input = st.text_input(
+                "Carpeta raíz de instituciones",
+                value=ruta_guardada_str,
+                help="Ruta donde están las carpetas de cada colegio (por defecto D:\\Instituciones).",
+            )
+            vigencia_input = st.text_input(
+                "Vigencia activa (filtro de año)",
+                value=vigencia_activa,
+                help="Ej. 2026 para cargar solo ese año y acelerar la app. Déjalo vacío para ver todos los años.",
+            )
 
-        ruta_obj = Path(ruta_inst_input.strip()) if ruta_inst_input.strip() else None
-        if ruta_obj and ruta_obj.exists() and ruta_obj.is_dir():
-            n_col = len(listar_instituciones(ruta_obj))
-            st.success(f"Carpeta válida ({n_col} colegio(s))")
+            st.divider()
+            st.subheader("Ollama local (respaldo)")
+            ollama_hab = st.checkbox(
+                "Usar Ollama como respaldo",
+                value=bool(config.get("ollama_habilitado", True)),
+                help="Solo se consulta si una página o firma sale dudosa en OCR/OpenCV.",
+            )
+            ollama_url = st.text_input(
+                "URL local de Ollama",
+                value=str(config.get("ollama_url", "http://localhost:11434")),
+                help="Por seguridad solo se permiten direcciones locales (localhost o 127.0.0.1).",
+            )
+            ollama_modelo = st.text_input(
+                "Modelo visual",
+                value=str(config.get("ollama_modelo", "gemma3:4b")),
+                help="Recomendado: gemma3:4b.",
+            )
+
+            st.divider()
+            st.subheader("Retención de respaldos")
+            dias_ret = st.number_input(
+                "Conservar respaldos en _originales (días)",
+                min_value=1,
+                max_value=365,
+                value=int(config.get("dias_retencion_originales", 30)),
+                help="Al abrir la aplicación se eliminan automáticamente los respaldos más antiguos que este límite.",
+            )
+
+            guardado = st.form_submit_button("Guardar configuración", type="primary", width="stretch")
+
+        if guardado:
+            ruta_limpia = limpiar_ruta_usuario(ruta_inst_input)
+            url_limpia = ollama_url.strip()
+            ok_url, msg_url = validar_url_ollama_local(url_limpia)
+            if not ok_url:
+                st.error(msg_url)
+            else:
+                config["ruta_instituciones"] = ruta_limpia
+                config["vigencia_activa"] = vigencia_input.strip()
+                config["ollama_habilitado"] = ollama_hab
+                config["ollama_url"] = url_limpia
+                config["ollama_modelo"] = ollama_modelo.strip()
+                config["dias_retencion_originales"] = int(dias_ret)
+                save_config(config)
+                st.session_state["cfg_guardada_ok"] = True
+                st.rerun()
+
+        if st.session_state.pop("cfg_guardada_ok", False):
+            st.success("Configuración guardada en config.json.")
+
+        if ruta_guardada and ruta_guardada.exists() and ruta_guardada.is_dir():
+            n_col = len(listar_instituciones(ruta_guardada))
+            etq_vig = f" · Vigencia {vigencia_activa}" if vigencia_activa else " · Todas las vigencias"
+            st.success(f"Carpeta válida ({n_col} colegio(s){etq_vig})")
         else:
-            st.error("La ruta no existe en este equipo.")
-
-        st.divider()
-        st.subheader("Ollama local (respaldo)")
-        ollama_hab = st.checkbox(
-            "Usar Ollama como respaldo",
-            value=bool(config.get("ollama_habilitado", True)),
-            help="Solo se consulta si una página o firma sale dudosa en OCR/OpenCV.",
-        )
-        ollama_url = st.text_input(
-            "URL local de Ollama",
-            value=str(config.get("ollama_url", "http://localhost:11434")),
-            help="Por seguridad solo se permiten direcciones locales (localhost o 127.0.0.1).",
-        )
-        ollama_modelo = st.text_input(
-            "Modelo visual",
-            value=str(config.get("ollama_modelo", "gemma3:4b")),
-            help="Recomendado: gemma3:4b.",
-        )
-
-        st.divider()
-        st.subheader("Retención de respaldos")
-        dias_ret = st.number_input(
-            "Conservar respaldos en _originales (días)",
-            min_value=1,
-            max_value=365,
-            value=int(config.get("dias_retencion_originales", 30)),
-            help="Al abrir la aplicación se eliminan automáticamente los respaldos más antiguos que este límite.",
-        )
+            st.error(f"La ruta no existe en este equipo: {ruta_guardada_str or '(vacía)'}")
 
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            if st.button("Guardar", type="primary", width="stretch"):
-                url_limpia = ollama_url.strip()
-                ok_url, msg_url = validar_url_ollama_local(url_limpia)
-                if not ok_url:
-                    st.error(msg_url)
-                else:
-                    config["ruta_instituciones"] = ruta_inst_input.strip()
-                    config["ollama_habilitado"] = ollama_hab
-                    config["ollama_url"] = url_limpia
-                    config["ollama_modelo"] = ollama_modelo.strip()
-                    config["dias_retencion_originales"] = int(dias_ret)
-                    save_config(config)
-                    st.success("Configuración guardada.")
-                    st.rerun()
-        with col_s2:
             if st.button("Probar Ollama", width="stretch"):
-                ok, msg, _ = verificar_conexion_ollama(ollama_url.strip(), ollama_modelo.strip())
+                ok, msg, _ = verificar_conexion_ollama(
+                    str(config.get("ollama_url", "http://localhost:11434")),
+                    str(config.get("ollama_modelo", "gemma3:4b")),
+                )
                 if ok:
                     st.success(msg)
                 else:
                     st.warning(msg)
+        with col_s2:
+            if st.button("Limpiar respaldos", width="stretch"):
+                if ruta_guardada and ruta_guardada.exists():
+                    elim, vacias = limpiar_originales_antiguos(
+                        ruta_guardada,
+                        dias_retencion=int(config.get("dias_retencion_originales", 30)),
+                        vigencia_activa=vigencia_activa or None,
+                    )
+                    if elim > 0 or vacias > 0:
+                        st.success(f"Eliminados: {elim} respaldo(s).")
+                    else:
+                        st.info("Sin respaldos vencidos.")
 
-        if st.button("Limpiar respaldos antiguos ahora", width="stretch"):
-            if ruta_obj and ruta_obj.exists():
-                elim, vacias = limpiar_originales_antiguos(ruta_obj, dias_retencion=int(dias_ret))
-                if elim > 0 or vacias > 0:
-                    st.success(f"Se eliminaron {elim} respaldo(s) con más de {int(dias_ret)} días.")
-                else:
-                    st.info(f"No hay respaldos con más de {int(dias_ret)} días.")
-
-        if ruta_obj and ruta_obj.exists() and not st.session_state.get("_limpieza_mensual_hecha"):
+        if (
+            ruta_guardada
+            and ruta_guardada.exists()
+            and not st.session_state.get("_limpieza_mensual_hecha")
+        ):
             st.session_state["_limpieza_mensual_hecha"] = True
             elim_auto, _ = limpiar_originales_antiguos(
-                ruta_obj, dias_retencion=int(config.get("dias_retencion_originales", 30))
+                ruta_guardada,
+                dias_retencion=int(config.get("dias_retencion_originales", 30)),
+                vigencia_activa=vigencia_activa or None,
             )
             if elim_auto > 0:
                 st.info(
@@ -1434,15 +1474,16 @@ def main() -> None:
                 else:
                     st.error("No se pudo completar la actualización. Verifica la conexión a internet e inténtalo nuevamente.")
 
+    subtitulo_vig = f"Vigencia activa: {vigencia_activa}. " if vigencia_activa else ""
     st.markdown(
         '<div class="erp-page-header">'
         '<h1 class="erp-page-title">Organizador de Contratos Escolares</h1>'
-        '<p class="erp-page-subtitle">Selecciona el contrato, organiza sus PDFs y revisa faltantes, firmas y cuadre financiero.</p>'
+        f'<p class="erp-page-subtitle">{_esc(subtitulo_vig)}Selecciona el contrato, organiza sus PDFs y revisa faltantes, firmas y cuadre financiero.</p>'
         "</div>",
         unsafe_allow_html=True,
     )
 
-    ruta_raiz = Path(config.get("ruta_instituciones", ""))
+    ruta_raiz = ruta_guardada if ruta_guardada else Path("")
     if not ruta_raiz.exists() or not ruta_raiz.is_dir():
         st.markdown(
             _alert_html(

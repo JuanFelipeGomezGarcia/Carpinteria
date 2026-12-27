@@ -78,8 +78,23 @@ def _resolver_subcarpeta_segura(raiz: Path, *segmentos: str) -> Path | None:
     return actual
 
 
-def listar_vigencias(ruta_raiz: str | Path, colegio: str) -> list[str]:
-    """Lista los años de vigencia dentro de un colegio (más recientes primero)."""
+def _coincide_vigencia_activa(nombre_carpeta: str, vigencia_activa: str | None) -> bool:
+    """Comprueba si una carpeta de vigencia coincide con el año filtro (ej. '2026' o 'Vigencia 2026')."""
+    filtro = (vigencia_activa or "").strip().lower()
+    if not filtro:
+        return True
+    nombre = nombre_carpeta.strip().lower()
+    if nombre == filtro:
+        return True
+    return bool(re.search(rf"(?<!\d){re.escape(filtro)}(?!\d)", nombre))
+
+
+def listar_vigencias(
+    ruta_raiz: str | Path,
+    colegio: str,
+    vigencia_activa: str | None = None,
+) -> list[str]:
+    """Lista los años de vigencia dentro de un colegio (más recientes primero, opcionalmente filtrados)."""
     raiz = Path(ruta_raiz)
     carpeta = _resolver_subcarpeta_segura(raiz, colegio)
     if carpeta is None or not carpeta.exists() or not carpeta.is_dir():
@@ -87,7 +102,9 @@ def listar_vigencias(ruta_raiz: str | Path, colegio: str) -> list[str]:
     dirs = [
         p.name
         for p in carpeta.iterdir()
-        if p.is_dir() and not p.name.startswith((".", "_"))
+        if p.is_dir()
+        and not p.name.startswith((".", "_"))
+        and _coincide_vigencia_activa(p.name, vigencia_activa)
     ]
     return sorted(dirs, key=_clave_orden_natural, reverse=True)
 
@@ -166,10 +183,11 @@ def listar_archivos_no_soportados(carpeta: Path) -> list[Path]:
 def limpiar_originales_antiguos(
     ruta_instituciones: str | Path,
     dias_retencion: int = 30,
+    vigencia_activa: str | None = None,
 ) -> tuple[int, int]:
     """
-    Recorre `ruta_instituciones` y elimina respaldos dentro de `_originales/` con más de
-    `dias_retencion` días (por defecto 30 días = limpieza mensual automática).
+    Recorre únicamente la estructura `<colegio>/<vigencia>/Contratos/<contrato>/_originales`
+    (sin escaneo recursivo profundo) y elimina respaldos con más de `dias_retencion` días.
     Si una carpeta `_originales` queda vacía, también se elimina.
 
     Retorna (elementos_eliminados, carpetas_originales_vacias_eliminadas).
@@ -182,36 +200,42 @@ def limpiar_originales_antiguos(
     eliminados = 0
     originales_vacias = 0
 
-    for dir_orig in raiz.rglob(CARPETA_ORIGINALES):
-        if not dir_orig.is_dir():
-            continue
-        try:
-            for item in list(dir_orig.iterdir()):
-                fecha_item: datetime | None = None
-                m_stamp = re.match(r"respaldo_(\d{8})_(\d{6})", item.name)
-                if m_stamp:
-                    try:
-                        fecha_item = datetime.strptime(
-                            f"{m_stamp.group(1)}_{m_stamp.group(2)}", "%Y%m%d_%H%M%S"
-                        )
-                    except ValueError:
-                        fecha_item = None
-                if fecha_item is None:
-                    fecha_item = datetime.fromtimestamp(item.stat().st_mtime)
+    for colegio in listar_instituciones(raiz):
+        for vig in listar_vigencias(raiz, colegio, vigencia_activa=vigencia_activa):
+            for cto in listar_contratos(raiz, colegio, vig):
+                carpeta_cto = obtener_carpeta_contrato(raiz, colegio, vig, cto)
+                if carpeta_cto is None:
+                    continue
+                dir_orig = carpeta_cto / CARPETA_ORIGINALES
+                if not dir_orig.exists() or not dir_orig.is_dir():
+                    continue
+                try:
+                    for item in list(dir_orig.iterdir()):
+                        fecha_item: datetime | None = None
+                        m_stamp = re.match(r"respaldo_(\d{8})_(\d{6})", item.name)
+                        if m_stamp:
+                            try:
+                                fecha_item = datetime.strptime(
+                                    f"{m_stamp.group(1)}_{m_stamp.group(2)}", "%Y%m%d_%H%M%S"
+                                )
+                            except ValueError:
+                                fecha_item = None
+                        if fecha_item is None:
+                            fecha_item = datetime.fromtimestamp(item.stat().st_mtime)
 
-                if fecha_item < limite:
-                    if item.is_dir():
-                        shutil.rmtree(item, ignore_errors=True)
-                    else:
-                        item.unlink(missing_ok=True)
-                    eliminados += 1
+                        if fecha_item < limite:
+                            if item.is_dir():
+                                shutil.rmtree(item, ignore_errors=True)
+                            else:
+                                item.unlink(missing_ok=True)
+                            eliminados += 1
 
-            # Si _originales quedó completamente vacía tras limpiar, borrarla también
-            if dir_orig.exists() and not any(dir_orig.iterdir()):
-                dir_orig.rmdir()
-                originales_vacias += 1
-        except OSError:
-            continue
+                    # Si _originales quedó completamente vacía tras limpiar, borrarla también
+                    if dir_orig.exists() and not any(dir_orig.iterdir()):
+                        dir_orig.rmdir()
+                        originales_vacias += 1
+                except OSError:
+                    continue
 
     return eliminados, originales_vacias
 

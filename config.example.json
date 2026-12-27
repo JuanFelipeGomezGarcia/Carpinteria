@@ -1,5 +1,6 @@
 {
-  "ruta_instituciones": "D:\\Carpintería\\muestra",
+  "ruta_instituciones": "D:\\Instituciones",
+  "vigencia_activa": "2026",
   "ollama_habilitado": true,
   "ollama_url": "http://localhost:11434",
   "ollama_modelo": "gemma3:4b",

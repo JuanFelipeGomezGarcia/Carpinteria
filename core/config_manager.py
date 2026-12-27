@@ -12,7 +12,8 @@ CONFIG_EXAMPLE_PATH = BASE_DIR / "config.example.json"
 CATALOGO_PATH = BASE_DIR / "catalogo_documentos.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "ruta_instituciones": str(BASE_DIR / "muestra"),
+    "ruta_instituciones": r"D:\Instituciones",
+    "vigencia_activa": "2026",
     "ollama_habilitado": True,
     "ollama_url": "http://localhost:11434",
     "ollama_modelo": "gemma3:4b",
@@ -23,6 +24,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "umbral_confianza_clasificacion": 0.65,
     "dias_retencion_originales": 30,
 }
+
+
+def limpiar_ruta_usuario(ruta: str) -> str:
+    """Limpia espacios y comillas externas si la ruta se pegó con 'Copiar como ruta de acceso'."""
+    return (ruta or "").strip().strip('"').strip("'").strip()
 
 
 def load_config() -> dict[str, Any]:
@@ -40,6 +46,16 @@ def load_config() -> dict[str, Any]:
                 cfg.update(json.load(fh))
         except Exception:
             pass
+
+    cfg["ruta_instituciones"] = limpiar_ruta_usuario(str(cfg.get("ruta_instituciones", "")))
+    ruta_actual = Path(cfg["ruta_instituciones"]) if cfg["ruta_instituciones"] else None
+    ruta_default = Path(DEFAULT_CONFIG["ruta_instituciones"])
+    if (ruta_actual is None or not ruta_actual.exists()) and ruta_default.is_dir():
+        cfg["ruta_instituciones"] = str(ruta_default)
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
     return cfg
 
 
@@ -47,6 +63,8 @@ def save_config(cfg: dict[str, Any]) -> None:
     """Guarda la configuración local en config.json (ignorado por Git)."""
     merged = dict(DEFAULT_CONFIG)
     merged.update(cfg)
+    merged["ruta_instituciones"] = limpiar_ruta_usuario(str(merged.get("ruta_instituciones", "")))
+    merged["vigencia_activa"] = str(merged.get("vigencia_activa", "") or "").strip()
     with CONFIG_PATH.open("w", encoding="utf-8") as fh:
         json.dump(merged, fh, indent=2, ensure_ascii=False)
 
