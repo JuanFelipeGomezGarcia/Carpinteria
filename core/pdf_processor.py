@@ -221,44 +221,82 @@ def _ejecutar_lote_winocr_subproceso(
 
 
 def get_rapidocr_engine() -> Any:
-    """Devuelve una instancia de RapidOCR por hilo como respaldo universal."""
+    """Devuelve una instancia de RapidOCR por hilo (compatible con rapidocr-onnxruntime y rapidocr v2/v3+)."""
     engine = getattr(_THREAD_LOCAL, "rapid_ocr", None)
     if engine is None:
-        from rapidocr_onnxruntime import RapidOCR
+        try:
+            from rapidocr_onnxruntime import RapidOCR
 
-        engine = RapidOCR(
-            use_cls=False,
-            intra_op_num_threads=2,
-            inter_op_num_threads=1,
-            rec_batch_num=12,
-        )
+            engine = RapidOCR(
+                use_cls=False,
+                intra_op_num_threads=2,
+                inter_op_num_threads=1,
+                rec_batch_num=12,
+            )
+            _THREAD_LOCAL.rapid_ocr_v3 = False
+        except ImportError:
+            from rapidocr import RapidOCR
+
+            try:
+                engine = RapidOCR(params={"Global.use_cls": False})
+            except TypeError:
+                engine = RapidOCR()
+            _THREAD_LOCAL.rapid_ocr_v3 = True
         _THREAD_LOCAL.rapid_ocr = engine
     return engine
 
 
 def _run_rapidocr(img_bgr: np.ndarray) -> tuple[list[TextBox], float]:
     ocr = get_rapidocr_engine()
-    result, _ = ocr(img_bgr)
+    raw = ocr(img_bgr)
     boxes: list[TextBox] = []
-    if not result:
+    confs: list[float] = []
+
+    if raw is None:
         return boxes, 0.0
 
-    confs: list[float] = []
-    for item in result:
-        poly, text, conf = item[0], item[1], float(item[2])
-        xs = [pt[0] for pt in poly]
-        ys = [pt[1] for pt in poly]
-        boxes.append(
-            TextBox(
-                text=str(text).strip(),
-                x0=float(min(xs)),
-                y0=float(min(ys)),
-                x1=float(max(xs)),
-                y1=float(max(ys)),
-                confidence=conf,
+    # API rapidocr v2/v3+ (Python 3.13/3.14): devuelve objeto RapidOCROutput (.boxes, .txts, .scores)
+    if getattr(_THREAD_LOCAL, "rapid_ocr_v3", False) or not isinstance(raw, tuple):
+        raw_boxes = getattr(raw, "boxes", None)
+        raw_txts = getattr(raw, "txts", None)
+        raw_scores = getattr(raw, "scores", None)
+        if raw_boxes is None or not raw_txts or raw_scores is None:
+            return boxes, 0.0
+        for poly, text, conf_val in zip(raw_boxes, raw_txts, raw_scores):
+            conf = float(conf_val)
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            boxes.append(
+                TextBox(
+                    text=str(text).strip(),
+                    x0=min(xs),
+                    y0=min(ys),
+                    x1=max(xs),
+                    y1=max(ys),
+                    confidence=conf,
+                )
             )
-        )
-        confs.append(conf)
+            confs.append(conf)
+    else:
+        # API rapidocr-onnxruntime v1.x (Python 3.10–3.12): devuelve (lista, elapse)
+        result, _ = raw
+        if not result:
+            return boxes, 0.0
+        for item in result:
+            poly, text, conf = item[0], item[1], float(item[2])
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            boxes.append(
+                TextBox(
+                    text=str(text).strip(),
+                    x0=min(xs),
+                    y0=min(ys),
+                    x1=max(xs),
+                    y1=max(ys),
+                    confidence=conf,
+                )
+            )
+            confs.append(conf)
 
     avg_conf = sum(confs) / len(confs) if confs else 0.0
     return boxes, avg_conf

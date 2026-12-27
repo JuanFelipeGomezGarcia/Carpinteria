@@ -37,9 +37,13 @@ function Find-PythonExe {
     }
     $searchDirs = @(
         "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
+        "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe",
+        "$env:LOCALAPPDATA\Programs\Python\Python314\python.exe",
         "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe",
         "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe",
         "C:\Program Files\Python312\python.exe",
+        "C:\Program Files\Python313\python.exe",
+        "C:\Program Files\Python314\python.exe",
         "C:\Program Files\Python311\python.exe",
         "C:\Program Files\Python310\python.exe"
     )
@@ -130,9 +134,13 @@ if (-not (Test-Path $venvPython)) {
     }
 }
 
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & $venvPython -m pip install --upgrade pip --quiet
 & $venvPip install -r (Join-Path $RootDir "requirements.txt")
-if ($LASTEXITCODE -ne 0) {
+$pipExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEAP
+if ($pipExit -ne 0) {
     Write-Host "[ERROR] Fallo la instalacion de dependencias de Python." -ForegroundColor Red
     if (-not $NoPause) { Read-Host "Presiona Enter para salir" }
     exit 1

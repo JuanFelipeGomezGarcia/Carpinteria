@@ -71,8 +71,12 @@ Write-Host ""
 Write-Host "[2/2] Actualizando dependencias de Python (si hubo cambios)..." -ForegroundColor Cyan
 $venvPip = Join-Path $RootDir ".venv\Scripts\pip.exe"
 if (Test-Path $venvPip) {
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & $venvPip install -r (Join-Path $RootDir "requirements.txt") --quiet
-    if ($LASTEXITCODE -eq 0) {
+    $pipExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP
+    if ($pipExit -eq 0) {
         Write-Host "OK: Dependencias al dia." -ForegroundColor Green
     } else {
         Write-Host "AVISO: Hubo un problema actualizando dependencias; intenta ejecutar instalar.bat." -ForegroundColor Yellow
