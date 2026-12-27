@@ -19,7 +19,11 @@ from core.learning_manager import (
     importar_aprendizaje_json,
     limpiar_aprendizaje,
 )
-from core.pipeline import organizar_contrato, reorganizar_con_correcciones
+from core.pipeline import (
+    cargar_reporte_desde_carpeta_organizada,
+    organizar_contrato,
+    reorganizar_con_correcciones,
+)
 
 MUESTRA = ROOT / "muestra" / "IE San Francisco" / "2026" / "Contratos" / "Contrato 14"
 TMP_DIR = ROOT / "_pruebas_tmp_aprendizaje"
@@ -199,6 +203,43 @@ def run_tests() -> None:
         ok_inv, _, _ = importar_aprendizaje_json("{no es json", cat)
         assert not ok_inv
         print(">>> PASO 4 PASADO AL 100% <<<")
+
+        # =====================================================================
+        # PASO 5: Cargar contrato ya organizado desde Historial (en frío) y
+        #         reasignar una página de Otros documentos -> 10 Orden de pago
+        #         verificando respaldo seguro y renumeración 1..2 sin pérdida!
+        # =====================================================================
+        print("\n=== PASO 5: CARGAR DESDE HISTORIAL EN FRIO Y REASIGNAR ===")
+        limpiar_aprendizaje()
+        dir3 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 30"
+        dir3.mkdir(parents=True, exist_ok=True)
+        _crear_orden_pago_numerada(orden_base, dir3 / "10 Orden de pago.pdf", "030", "$ 1.000.000,00")
+        _crear_formato_desconocido_orden_pago(
+            dir3 / "Otros documentos.pdf", "031", "$ 2.000.000,00", "2026-05-02"
+        )
+
+        # Cargar en frío desde la carpeta ya organizada (sin pasar por organizar_contrato)
+        rep_hist = cargar_reporte_desde_carpeta_organizada(
+            dir3, cfg, cat, colegio_esperado="IE San Francisco", vigencia_esperada="2026", contrato_esperado="Contrato 30"
+        )
+        assert rep_hist.otros_documentos_paginas == 1
+        assert not (dir3 / "_originales").exists(), "Cargar en solo lectura NO debe crear _originales"
+
+        pg_otro_h = [pg for pg, clf in rep_hist.paginas_clasificadas if clf.doc_id == "otros_documentos"][0]
+        rep_hist2, n_ap_h = reorganizar_con_correcciones(
+            rep_hist,
+            correcciones={pg_otro_h.global_index: "orden_pago"},
+            config=cfg,
+            catalogo=cat,
+            ensenar=True,
+        )
+        gen_h = sorted(p.name for p in dir3.glob("*.pdf"))
+        print("Archivos tras corrección desde Historial:", gen_h)
+        assert n_ap_h == 1
+        assert gen_h == ["10 Orden de pago 1.pdf", "10 Orden de pago 2.pdf"]
+        assert (dir3 / "_originales").exists(), "Al corregir debe crear respaldo seguro en _originales"
+        assert rep_hist2.otros_documentos_paginas == 0
+        print(">>> PASO 5 PASADO AL 100% (Historial en frio + respaldo seguro + renumeracion!) <<<")
 
     finally:
         if TMP_DIR.exists():

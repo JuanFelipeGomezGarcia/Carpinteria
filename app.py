@@ -21,7 +21,11 @@ from core.learning_manager import (
     limpiar_aprendizaje,
 )
 from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
-from core.pipeline import organizar_contrato, reorganizar_con_correcciones
+from core.pipeline import (
+    cargar_reporte_desde_carpeta_organizada,
+    organizar_contrato,
+    reorganizar_con_correcciones,
+)
 from core.scanner import (
     es_archivo_imagen,
     es_ruta_dentro_de,
@@ -691,6 +695,7 @@ def _render_panel_correccion(
     catalogo: dict,
     contexto_key: str,
     on_report_updated: Callable[[ContractReport], None],
+    expandido_por_defecto: bool = False,
 ) -> None:
     """Panel interactivo para reasignar páginas mal clasificadas, reordenar y enseñar al programa."""
     if not report.paginas_clasificadas:
@@ -703,7 +708,7 @@ def _render_panel_correccion(
         else "Corregir clasificación y enseñar al programa"
     )
 
-    with st.expander(titulo_exp, expanded=False):
+    with st.expander(titulo_exp, expanded=expandido_por_defecto):
         st.caption(
             "Si alguna página cayó en Otros documentos o en un documento equivocado, cámbiale el tipo aquí y "
             "presiona Aplicar correcciones y reordenar. Para documentos que pueden ser varios (Actas de recibido, "
@@ -824,6 +829,7 @@ def _mostrar_reporte(
     catalogo: dict | None = None,
     contexto_key: str = "ind",
     on_report_updated: Callable[[ContractReport], None] | None = None,
+    expandir_correccion: bool = False,
 ) -> None:
     nombre_cto = Path(report.carpeta_contrato).name
     st.markdown(
@@ -969,6 +975,7 @@ def _mostrar_reporte(
             catalogo=catalogo,
             contexto_key=contexto_key,
             on_report_updated=on_report_updated,
+            expandido_por_defecto=expandir_correccion,
         )
 
     # 7. Detalle técnico colapsable
@@ -1465,10 +1472,10 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
         _render_tablero_lote(st.session_state["ultimo_lote"], config, catalogo)
 
 
-def _render_tab_historial() -> None:
+def _render_tab_historial(ruta_raiz: Path, config: dict, catalogo: dict) -> None:
     st.caption(
-        "Registro informativo de las últimas ejecuciones. No bloquea ni cambia el estado de las carpetas: "
-        "siempre puedes volver a organizar un contrato cuando lleguen nuevos documentos."
+        "Registro informativo de las últimas ejecuciones. Desde aquí también puedes abrir cualquier contrato "
+        "reciente para revisar sus páginas, reasignar documentos mal clasificados y enseñar al programa."
     )
     entradas = cargar_historial()
     if not entradas:
@@ -1479,6 +1486,9 @@ def _render_tab_historial() -> None:
         return
 
     filas_html: list[str] = []
+    opciones_unicas: list[dict] = []
+    carpetas_vistas: set[str] = set()
+
     for e in entradas:
         etq_est, nivel_est = _limpiar_estado_legado(str(e.get("estado", "")))
         filas_html.append(
@@ -1494,6 +1504,25 @@ def _render_tab_historial() -> None:
             f'<td class="wrap-cell">{_esc(e.get("novedades", ""))}</td>'
             "</tr>"
         )
+
+        carp_str = str(e.get("carpeta", "")).strip()
+        if carp_str and carp_str not in carpetas_vistas:
+            carp_p = Path(carp_str)
+            if carp_p.exists() and carp_p.is_dir() and es_ruta_dentro_de(carp_p, ruta_raiz):
+                carpetas_vistas.add(carp_str)
+                etq_opt = (
+                    f"{e.get('colegio', '')} / {e.get('vigencia', '')} / {e.get('contrato', '')} "
+                    f"({e.get('fecha', '')})"
+                )
+                opciones_unicas.append(
+                    {
+                        "etiqueta": etq_opt,
+                        "carpeta": carp_p,
+                        "colegio": str(e.get("colegio", "")),
+                        "vigencia": str(e.get("vigencia", "")),
+                        "contrato": str(e.get("contrato", "")),
+                    }
+                )
 
     tabla = (
         '<div class="erp-table-wrap">'
@@ -1514,6 +1543,79 @@ def _render_tab_historial() -> None:
     )
     st.markdown(tabla, unsafe_allow_html=True)
 
+    # Panel para cargar cualquier contrato del historial y reasignar páginas
+    if opciones_unicas:
+        st.markdown(
+            '<div class="erp-section-title">Revisar o reasignar documentos desde el historial</div>',
+            unsafe_allow_html=True,
+        )
+        with st.container(border=True):
+            h_c1, h_c2, h_c3 = st.columns([4.5, 1.8, 1.3])
+            etiquetas_hist = [o["etiqueta"] for o in opciones_unicas]
+            with h_c1:
+                sel_hist_etq = st.selectbox(
+                    "Contrato del historial",
+                    options=etiquetas_hist,
+                    index=None,
+                    placeholder="Escribe o elige un contrato del historial…",
+                    filter_mode="contains",
+                    key="hist_sel_contrato",
+                )
+            item_sel = next((o for o in opciones_unicas if o["etiqueta"] == sel_hist_etq), None)
+            with h_c2:
+                st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
+                cargar_hist = st.button(
+                    "Cargar para corregir",
+                    type="primary",
+                    width="stretch",
+                    disabled=(item_sel is None),
+                    key="hist_btn_cargar",
+                )
+            with h_c3:
+                st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
+                if st.button(
+                    "Abrir carpeta",
+                    width="stretch",
+                    disabled=(item_sel is None),
+                    key="hist_btn_abrir",
+                ) and item_sel is not None:
+                    _abrir_carpeta_en_explorador(item_sel["carpeta"], ruta_raiz)
+
+        if cargar_hist and item_sel is not None:
+            barra_h = st.progress(0.0, text="Cargando páginas del contrato…")
+
+            def _cb_h(val: float, txt: str) -> None:
+                barra_h.progress(val, text=txt)
+
+            with st.spinner("Leyendo páginas actuales de la carpeta para revisión y corrección…"):
+                rep_h = cargar_reporte_desde_carpeta_organizada(
+                    carpeta_contrato=item_sel["carpeta"],
+                    config=config,
+                    catalogo=catalogo,
+                    colegio_esperado=item_sel["colegio"] or None,
+                    vigencia_esperada=item_sel["vigencia"] or None,
+                    contrato_esperado=item_sel["contrato"] or None,
+                    progress_callback=_cb_h,
+                )
+            barra_h.empty()
+            st.session_state["hist_reporte_cargado"] = rep_h
+            st.session_state["hist_carpeta_cargada"] = str(item_sel["carpeta"])
+
+        rep_cargado: ContractReport | None = st.session_state.get("hist_reporte_cargado")
+        if rep_cargado is not None:
+            def _upd_hist(nuevo_rep: ContractReport) -> None:
+                st.session_state["hist_reporte_cargado"] = nuevo_rep
+
+            _mostrar_reporte(
+                rep_cargado,
+                config=config,
+                catalogo=catalogo,
+                contexto_key="hist",
+                on_report_updated=_upd_hist,
+                expandir_correccion=True,
+            )
+
+    st.divider()
     if not st.session_state.get("confirm_limpiar_hist", False):
         if st.button("Limpiar historial", key="hist_btn_clear"):
             st.session_state["confirm_limpiar_hist"] = True
@@ -1523,6 +1625,7 @@ def _render_tab_historial() -> None:
         with c1:
             if st.button("Confirmar limpieza", type="primary", width="stretch", key="hist_btn_clear_yes"):
                 limpiar_historial()
+                st.session_state["hist_reporte_cargado"] = None
                 st.session_state["confirm_limpiar_hist"] = False
                 st.rerun()
         with c2:
@@ -1775,7 +1878,7 @@ def main() -> None:
     with tab_lote:
         _render_tab_lote(ruta_raiz, colegios, config, catalogo)
     with tab_hist:
-        _render_tab_historial()
+        _render_tab_historial(ruta_raiz, config, catalogo)
 
 
 if __name__ == "__main__":

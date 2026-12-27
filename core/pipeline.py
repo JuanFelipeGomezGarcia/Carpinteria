@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -28,9 +29,12 @@ from core.ollama_fallback import (
 )
 from core.pdf_processor import PageInfo, extract_pages_from_files
 from core.scanner import (
+    CARPETA_ORIGINALES,
     es_archivo_imagen,
+    listar_archivos_entrada_en_carpeta,
     listar_archivos_no_soportados,
     preparar_entrada_y_respaldo,
+    verificar_archivos_accesibles,
 )
 from core.signature_checker import SignatureCheckResult, verificar_firma_en_pagina
 from core.validator import (
@@ -416,6 +420,227 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     return report
 
 
+def _asegurar_fuentes_respaldadas(
+    carpeta_contrato: Path,
+    clasificadas: list[tuple[PageInfo, ClassificationResult]],
+) -> None:
+    """
+    Si alguna página apunta a un archivo que vive directamente dentro de `carpeta_contrato`
+    (por ejemplo al cargar un contrato desde Historial), crea un respaldo en `_originales/`
+    y redirige `page.source_pdf` a esa copia antes de re-ensamblar y limpiar la carpeta.
+    """
+    carp_res = carpeta_contrato.resolve()
+    archivos_en_raiz: list[Path] = []
+    vistos: set[Path] = set()
+    for pg, _ in clasificadas:
+        try:
+            src_res = pg.source_pdf.resolve()
+            if src_res.parent == carp_res and src_res not in vistos and pg.source_pdf.exists():
+                vistos.add(src_res)
+                archivos_en_raiz.append(pg.source_pdf)
+        except OSError:
+            continue
+
+    if not archivos_en_raiz:
+        return
+
+    marca = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+    dir_respaldo = carpeta_contrato / CARPETA_ORIGINALES / f"respaldo_{marca}"
+    dir_respaldo.mkdir(parents=True, exist_ok=True)
+    mapa_nuevo: dict[Path, Path] = {}
+    for orig in archivos_en_raiz:
+        copia = dir_respaldo / orig.name
+        shutil.copy2(orig, copia)
+        mapa_nuevo[orig.resolve()] = copia
+
+    for pg, _ in clasificadas:
+        try:
+            nuevo = mapa_nuevo.get(pg.source_pdf.resolve())
+            if nuevo is not None:
+                pg.source_pdf = nuevo
+        except OSError:
+            continue
+
+
+def _inferir_doc_id_por_nombre_archivo(nombre_archivo: str, catalogo: dict[str, Any]) -> str | None:
+    """Deduce el doc_id de un archivo ya organizado a partir de su nombre estándar."""
+    nom_low = nombre_archivo.strip().lower()
+    otros_nom = str(catalogo["otros_documentos"]["nombre_archivo"]).strip().lower()
+    if nom_low == otros_nom:
+        return str(catalogo["otros_documentos"]["id"])
+
+    for d in catalogo["documentos"]:
+        if nom_low == str(d["nombre_archivo"]).strip().lower():
+            return str(d["id"])
+        pref = str(d.get("prefijo_multiple") or "").strip().lower()
+        if pref and nom_low.startswith(pref + " ") and nom_low.endswith(".pdf"):
+            return str(d["id"])
+    return None
+
+
+def cargar_reporte_desde_carpeta_organizada(
+    carpeta_contrato: Path,
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    colegio_esperado: str | None = None,
+    vigencia_esperada: str | None = None,
+    contrato_esperado: str | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
+) -> ContractReport:
+    """
+    Carga en solo lectura las páginas de un contrato ya organizado (p. ej. elegido desde Historial)
+    sin modificar archivos ni crear respaldos todavía, para revisar miniaturas y reasignar páginas.
+    """
+    t0 = time.time()
+
+    def notificar(progreso: float, mensaje: str) -> None:
+        if progress_callback:
+            progress_callback(min(1.0, max(0.0, progreso)), mensaje)
+
+    notificar(0.05, "Leyendo archivos actuales de la carpeta…")
+    archivos_actuales = listar_archivos_entrada_en_carpeta(carpeta_contrato)
+    archivos_no_sop = [p.name for p in listar_archivos_no_soportados(carpeta_contrato)]
+
+    errores_acceso = verificar_archivos_accesibles(archivos_actuales)
+    if errores_acceso:
+        return ContractReport(
+            carpeta_contrato=str(carpeta_contrato),
+            fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            pdfs_entrada=[],
+            total_paginas_entrada=0,
+            documentos_auditoria=[],
+            otros_documentos_paginas=0,
+            otros_documentos_archivo=None,
+            paginas_rotadas_total=0,
+            llamadas_ollama_clasificacion=0,
+            llamadas_ollama_firmas=0,
+            ollama_estado="Lectura detenida por archivo inaccesible",
+            duracion_segundos=time.time() - t0,
+            archivos_no_soportados=archivos_no_sop,
+            errores=errores_acceso,
+        )
+
+    if not archivos_actuales:
+        return ContractReport(
+            carpeta_contrato=str(carpeta_contrato),
+            fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            pdfs_entrada=[],
+            total_paginas_entrada=0,
+            documentos_auditoria=[],
+            otros_documentos_paginas=0,
+            otros_documentos_archivo=None,
+            paginas_rotadas_total=0,
+            llamadas_ollama_clasificacion=0,
+            llamadas_ollama_firmas=0,
+            ollama_estado="Carpeta vacía",
+            duracion_segundos=time.time() - t0,
+            archivos_no_soportados=archivos_no_sop,
+            errores=["La carpeta ya no contiene archivos PDF ni fotos para cargar."],
+        )
+
+    dpi = int(config.get("dpi_ocr", 150))
+
+    def _cb_ocr(actual: int, total: int, msg: str) -> None:
+        notificar(0.10 + 0.65 * (actual / max(1, total)), msg)
+
+    pages, paginas_en_blanco = extract_pages_from_files(
+        archivos_actuales, dpi=dpi, progress_callback=_cb_ocr
+    )
+
+    validacion_ctx = validar_contexto_contrato(
+        pages=pages,
+        carpeta_contrato=carpeta_contrato,
+        colegio_esperado=colegio_esperado,
+        vigencia_esperada=vigencia_esperada,
+        contrato_esperado=contrato_esperado,
+    )
+
+    umbral_conf = float(config.get("umbral_confianza_clasificacion", 0.65))
+    clasificadas: list[tuple[PageInfo, ClassificationResult]] = []
+    paginas_por_archivo: dict[int, str] = {}
+    grupos_instancias: dict[str, dict[str, list[tuple[PageInfo, ClassificationResult]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+
+    for pg in pages:
+        inferred = _inferir_doc_id_por_nombre_archivo(pg.source_pdf.name, catalogo)
+        if inferred is not None:
+            clf = _construir_resultado_por_id(
+                page=pg,
+                doc_id=inferred,
+                catalogo=catalogo,
+                confianza=1.0,
+                metodo="archivo_organizado",
+                razon=f"Cargado desde {pg.source_pdf.name}",
+                dudosa=False,
+            )
+            arch_actual = pg.source_pdf.name
+        else:
+            clf = clasificar_pagina_local(
+                pg, catalogo, umbral_confianza=umbral_conf, colegio=colegio_esperado or ""
+            )
+            arch_actual = clf.nombre_archivo
+        clasificadas.append((pg, clf))
+        paginas_por_archivo[pg.global_index] = arch_actual
+        grupos_instancias[clf.doc_id][arch_actual].append((pg, clf))
+
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
+    auditorias: list[Any] = []
+    for doc_spec in catalogo["documentos"]:
+        did = doc_spec["id"]
+        inst_map = grupos_instancias.get(did, {})
+        instancias = sorted(inst_map.items(), key=lambda kv: kv[0])
+        instancias_por_doc[did] = instancias
+
+        firmas_doc: list[SignatureCheckResult] = []
+        for nombre_arch, inst_items in instancias:
+            if not inst_items:
+                continue
+            ultima_pag, _ = inst_items[-1]
+            for firma_spec in doc_spec.get("firmas", []):
+                firmas_doc.append(
+                    verificar_firma_en_pagina(
+                        page=ultima_pag,
+                        doc_id=did,
+                        doc_archivo=nombre_arch,
+                        firma_spec=firma_spec,
+                        pagina_documento=len(inst_items),
+                    )
+                )
+        reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
+        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+
+    otros_id = catalogo["otros_documentos"]["id"]
+    otros_pags = sum(len(v) for v in grupos_instancias.get(otros_id, {}).values())
+    validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
+
+    notificar(1.0, "Contrato cargado.")
+    return ContractReport(
+        carpeta_contrato=str(carpeta_contrato),
+        fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        pdfs_entrada=[p.name for p in archivos_actuales],
+        total_paginas_entrada=len(pages),
+        documentos_auditoria=auditorias,
+        otros_documentos_paginas=otros_pags,
+        otros_documentos_archivo=(
+            catalogo["otros_documentos"]["nombre_archivo"] if otros_pags > 0 else None
+        ),
+        paginas_rotadas_total=0,
+        llamadas_ollama_clasificacion=0,
+        llamadas_ollama_firmas=0,
+        ollama_estado="Cargado desde historial para corrección",
+        paginas_en_blanco_omitidas=paginas_en_blanco,
+        fotos_convertidas=sum(1 for a in archivos_actuales if es_archivo_imagen(a)),
+        duracion_segundos=time.time() - t0,
+        validacion_contexto=validacion_ctx,
+        validacion_financiera=validacion_fin,
+        archivos_no_soportados=archivos_no_sop,
+        advertencias_generales=[],
+        paginas_clasificadas=clasificadas,
+        paginas_por_archivo_final=paginas_por_archivo,
+    )
+
+
 def reorganizar_con_correcciones(
     report: ContractReport,
     correcciones: dict[int, str],
@@ -436,6 +661,7 @@ def reorganizar_con_correcciones(
 
     t0 = time.time()
     carpeta_contrato = Path(report.carpeta_contrato)
+    _asegurar_fuentes_respaldadas(carpeta_contrato, report.paginas_clasificadas)
     colegio = report.validacion_contexto.colegio_esperado or ""
     nuevas_clasif: list[tuple[PageInfo, ClassificationResult]] = []
     aprendidas = 0
