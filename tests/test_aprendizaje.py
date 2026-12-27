@@ -124,10 +124,10 @@ def run_tests() -> None:
         )
         gen1 = sorted(p.name for p in dir1.glob("*.pdf"))
         print("Archivos iniciales:", gen1)
-        assert "10 Orden de pago 1.pdf" in gen1
-        assert "10 Orden de pago 2.pdf" in gen1
-        assert "10 Orden de pago 3.pdf" in gen1
-        assert "10 Orden de pago 4.pdf" not in gen1
+        assert "1 Orden de pago 1.pdf" in gen1
+        assert "1 Orden de pago 2.pdf" in gen1
+        assert "1 Orden de pago 3.pdf" in gen1
+        assert "1 Orden de pago 4.pdf" not in gen1
         assert "Otros documentos.pdf" in gen1
 
         # Localizar la página que cayó en Otros documentos
@@ -151,14 +151,14 @@ def run_tests() -> None:
         print("Archivos tras corrección:", gen2, "| Reglas aprendidas:", n_ap)
         assert n_ap == 1
         assert gen2 == [
-            "10 Orden de pago 1.pdf",
-            "10 Orden de pago 2.pdf",
-            "10 Orden de pago 3.pdf",
-            "10 Orden de pago 4.pdf",
+            "1 Orden de pago 1.pdf",
+            "1 Orden de pago 2.pdf",
+            "1 Orden de pago 3.pdf",
+            "1 Orden de pago 4.pdf",
         ], f"Numeración incorrecta tras corrección: {gen2}"
         assert rep2.otros_documentos_paginas == 0
-        # Verificar que el consecutivo 017 quedó ordenado en '10 Orden de pago 3.pdf' (entre 016 y 018)
-        with fitz.open(dir1 / "10 Orden de pago 3.pdf") as d3:
+        # Verificar que el consecutivo 017 quedó ordenado en '1 Orden de pago 3.pdf' (entre 016 y 018)
+        with fitz.open(dir1 / "1 Orden de pago 3.pdf") as d3:
             txt3 = d3[0].get_text("text")
             assert "017" in txt3, f"La orden 017 debió quedar en puesto 3, texto: {txt3[:120]}"
 
@@ -185,7 +185,7 @@ def run_tests() -> None:
         print("Archivos contrato nuevo:", gen3)
         print("Métodos:", metodos3)
 
-        assert gen3 == ["10 Orden de pago 1.pdf", "10 Orden de pago 2.pdf"], f"No aprendió: {gen3}"
+        assert gen3 == ["1 Orden de pago 1.pdf", "1 Orden de pago 2.pdf"], f"No aprendió: {gen3}"
         assert any(m == "aprendizaje_local" and did == "orden_pago" for _, did, m in metodos3)
         print(">>> PASO 3 PASADO AL 100% (Reconocida automaticamente por aprendizaje_local!) <<<")
 
@@ -213,12 +213,12 @@ def run_tests() -> None:
         limpiar_aprendizaje()
         dir3 = TMP_DIR / "IE San Francisco" / "2026" / "Contratos" / "Contrato 30"
         dir3.mkdir(parents=True, exist_ok=True)
-        _crear_orden_pago_numerada(orden_base, dir3 / "10 Orden de pago.pdf", "030", "$ 1.000.000,00")
+        _crear_orden_pago_numerada(orden_base, dir3 / "1 Orden de pago.pdf", "030", "$ 1.000.000,00")
         _crear_formato_desconocido_orden_pago(
             dir3 / "Otros documentos.pdf", "031", "$ 2.000.000,00", "2026-05-02"
         )
 
-        # Cargar en frío desde la carpeta ya organizada (sin pasar por organizar_contrato)
+        # Cargar en frío desde la carpeta ya organizada (con numeración corrida '1 Orden de pago.pdf')
         rep_hist = cargar_reporte_desde_carpeta_organizada(
             dir3, cfg, cat, colegio_esperado="IE San Francisco", vigencia_esperada="2026", contrato_esperado="Contrato 30"
         )
@@ -236,7 +236,7 @@ def run_tests() -> None:
         gen_h = sorted(p.name for p in dir3.glob("*.pdf"))
         print("Archivos tras corrección desde Historial:", gen_h)
         assert n_ap_h == 1
-        assert gen_h == ["10 Orden de pago 1.pdf", "10 Orden de pago 2.pdf"]
+        assert gen_h == ["1 Orden de pago 1.pdf", "1 Orden de pago 2.pdf"]
         assert (dir3 / "_originales").exists(), "Al corregir debe crear respaldo seguro en _originales"
         assert rep_hist2.otros_documentos_paginas == 0
         print(">>> PASO 5 PASADO AL 100% (Historial en frio + respaldo seguro + renumeracion!) <<<")

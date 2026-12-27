@@ -147,8 +147,9 @@ def test_b_caos_mezclado_rotado_faltantes() -> None:
     assert "1 CDP.pdf" in faltantes, f"Debió detectar faltante 1 CDP.pdf, obtuvo: {faltantes}"
     assert len(faltantes) == 1, f"Solo debía faltar 1 CDP.pdf, obtuvo: {faltantes}"
     assert any(a[0] == "4 Contrato.pdf" for a in alertas_p), f"Debió detectar página faltante en 4 Contrato.pdf: {alertas_p}"
-    assert any(a[0] == "10 Orden de pago.pdf" and a[2] == "SIN_FIRMA" for a in alertas_f), (
-        f"Debió detectar SIN_FIRMA en 10 Orden de pago.pdf: {alertas_f}"
+    # Como faltó #1 CDP, en la carpeta Orden de pago quedó numerado como '9 Orden de pago.pdf'
+    assert any(a[0] == "9 Orden de pago.pdf" and a[2] == "SIN_FIRMA" for a in alertas_f), (
+        f"Debió detectar SIN_FIRMA en 9 Orden de pago.pdf (corrido por falta de CDP): {alertas_f}"
     )
     assert report.otros_documentos_paginas == 2, f"Otros docs esperados=2, obtenidos={report.otros_documentos_paginas}"
     assert report.paginas_rotadas_total == rotaciones_inyectadas, (

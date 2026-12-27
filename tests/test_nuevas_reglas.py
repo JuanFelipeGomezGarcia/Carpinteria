@@ -140,13 +140,13 @@ def run_tests() -> None:
                 f"archivos={d.archivos_generados} | {d.resumen_estado_corto}"
             )
 
-    assert "9 Acta de recibido a satisfaccion 1.pdf" in generados
-    assert "9 Acta de recibido a satisfaccion 2.pdf" in generados
-    assert "10 Orden de pago 1.pdf" in generados
-    assert "10 Orden de pago 2.pdf" in generados  # Ordenado incluso sin firma!
-    assert "11 Egreso 1.pdf" in generados
-    assert "11 Egreso 2.pdf" in generados
-    assert "13 Certificacion publicacion.pdf" in generados  # Sin tildes y numeración intacta!
+    assert "1 Acta de recibido a satisfaccion 1.pdf" in generados
+    assert "1 Acta de recibido a satisfaccion 2.pdf" in generados
+    assert "2 Orden de pago 1.pdf" in generados
+    assert "2 Orden de pago 2.pdf" in generados  # Ordenado incluso sin firma, con numeración consecutiva en carpeta!
+    assert "3 Egreso 1.pdf" in generados
+    assert "3 Egreso 2.pdf" in generados
+    assert "4 Certificacion publicacion.pdf" in generados  # Sin tildes y numeración corrida ocupando faltantes!
     assert not (dir1 / "resumen_revision.html").exists(), "No debe guardar resumen_revision.html en la carpeta del contrato!"
     assert not (dir1 / "resumen_revision.json").exists(), "No debe guardar resumen_revision.json en la carpeta del contrato!"
 
@@ -156,9 +156,11 @@ def run_tests() -> None:
     assert rep1.validacion_contexto.warning_vigencia is None
 
     by_id = {d.doc_id: d for d in rep1.documentos_auditoria}
+    assert len(rep1.documentos_obligatorios) == 13  # En resumen siguen apareciendo todos los 13!
+    assert len(rep1.documentos_faltantes) == 9
     assert by_id["acta_recibido"].cumple_todo is True
     assert by_id["orden_pago"].cumple_todo is False  # Por falta de firma en Orden de pago 2
-    assert any(f.doc_archivo == "10 Orden de pago 2.pdf" and f.estado == "SIN_FIRMA" for f in by_id["orden_pago"].firmas)
+    assert any(f.doc_archivo == "2 Orden de pago 2.pdf" and f.estado == "SIN_FIRMA" for f in by_id["orden_pago"].firmas)
     assert by_id["egreso"].cumple_todo is True
     assert by_id["certificacion_publicacion"].cumple_todo is True
     print(">>> TEST 1 PASADO AL 100% <<<")
@@ -203,11 +205,11 @@ def run_tests() -> None:
     assert rep2.validacion_contexto.contrato_coincide is False
     assert rep2.validacion_contexto.warning_contrato is not None
     assert any("Cantidad desigual" in a for a in rep2.advertencias_generales)
-    # A pesar de los warnings, igual organizó los archivos!
+    # A pesar de los warnings, igual organizó los archivos con numeración consecutiva!
     assert "1 CDP.pdf" in generados2
-    assert "9 Acta de recibido a satisfaccion.pdf" in generados2
-    assert "10 Orden de pago 1.pdf" in generados2
-    assert "10 Orden de pago 2.pdf" in generados2
+    assert "2 Acta de recibido a satisfaccion.pdf" in generados2
+    assert "3 Orden de pago 1.pdf" in generados2
+    assert "3 Orden de pago 2.pdf" in generados2
     print(">>> TEST 2 PASADO AL 100% <<<")
 
     # =========================================================================
@@ -253,7 +255,7 @@ def run_tests() -> None:
     assert rep3.fotos_convertidas == 1
     assert rep3.paginas_rotadas_total == 1
     assert "1 CDP.pdf" in generados3
-    assert "7 Acta inicio.pdf" in generados3
+    assert "2 Acta inicio.pdf" in generados3
     assert "Otros documentos.pdf" not in generados3  # La hoja en blanco NO cayó a Otros documentos!
     assert len(fotos_restantes) == 0  # La foto suelta quedó respaldada en _originales y convertida a PDF
     assert rep3.validacion_contexto.colegio_coincide is True
@@ -305,7 +307,7 @@ def run_tests() -> None:
     gen5a = sorted(p.name for p in dir5.glob("*.pdf"))
     falt5a = [d.nombre_archivo for d in rep5a.documentos_faltantes]
     print("Entrega 1 archivos:", gen5a)
-    assert gen5a == ["1 CDP.pdf", "3 Resolucion adjudicacion.pdf", "5 RP.pdf"], f"Numeración corrida: {gen5a}"
+    assert gen5a == ["1 CDP.pdf", "2 Resolucion adjudicacion.pdf", "3 RP.pdf"], f"Numeración esperada corrida 1..3: {gen5a}"
     assert "14 Liberacion de saldos.pdf" not in falt5a, "Doc 14 es opcional y NO debe salir como faltante!"
     assert "2 Estudio previo.pdf" in falt5a
 
@@ -333,10 +335,10 @@ def run_tests() -> None:
 
     assert gen5b == [
         "1 CDP.pdf",
-        "14 Liberacion de saldos.pdf",
-        "3 Resolucion adjudicacion.pdf",
-        "5 RP.pdf",
-        "7 Acta inicio.pdf",
+        "2 Resolucion adjudicacion.pdf",
+        "3 RP.pdf",
+        "4 Acta inicio.pdf",
+        "5 Liberacion de saldos.pdf",
         "Otros documentos.pdf",
     ], f"Resultado inesperado tras entrega 2: {gen5b}"
     assert len(respaldos) == 2, f"Debían existir 2 carpetas de respaldo en _originales: {respaldos}"

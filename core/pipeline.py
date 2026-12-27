@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import time
 from collections import defaultdict
@@ -209,6 +210,12 @@ def organizar_contrato(
     )
 
 
+def _renombrar_con_numero_carpeta(nombre_archivo_base: str, num_carpeta: int) -> str:
+    """Reemplaza el número oficial inicial del archivo por el número consecutivo real en la carpeta."""
+    sin_num = re.sub(r"^\d+\s+", "", nombre_archivo_base.strip())
+    return f"{num_carpeta} {sin_num}"
+
+
 def _ensamblar_y_auditar_desde_clasificaciones(
     carpeta_contrato: Path,
     clasificadas: list[tuple[PageInfo, ClassificationResult]],
@@ -253,6 +260,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
     archivos_a_generar: list[tuple[str, str, list[tuple[PageInfo, ClassificationResult]]]] = []
     paginas_por_archivo_final: dict[int, str] = {}
+    num_carpeta = 0
 
     for doc_spec in catalogo["documentos"]:
         doc_id = doc_spec["id"]
@@ -261,14 +269,21 @@ def _ensamblar_y_auditar_desde_clasificaciones(
             instancias_por_doc[doc_id] = []
             continue
 
+        num_carpeta += 1
         if doc_spec.get("permite_multiples", False):
-            instancias, advs = dividir_instancias_multiples(doc_spec, raw_items)
+            instancias_raw, advs = dividir_instancias_multiples(doc_spec, raw_items)
             advertencias_generales.extend(advs)
         else:
             dedup_items, advs = deduplicar_paginas_documento(doc_spec, raw_items)
             advertencias_generales.extend(advs)
             ordenados = ordenar_paginas_documento(dedup_items)
-            instancias = [(doc_spec["nombre_archivo"], ordenados)]
+            instancias_raw = [(doc_spec["nombre_archivo"], ordenados)]
+
+        # Correr la numeración consecutivamente en los archivos de la carpeta si faltan documentos previos
+        instancias = [
+            (_renombrar_con_numero_carpeta(nombre_arch, num_carpeta), inst_items)
+            for nombre_arch, inst_items in instancias_raw
+        ]
 
         instancias_por_doc[doc_id] = instancias
         for nombre_arch, inst_items in instancias:
@@ -463,17 +478,25 @@ def _asegurar_fuentes_respaldadas(
 
 
 def _inferir_doc_id_por_nombre_archivo(nombre_archivo: str, catalogo: dict[str, Any]) -> str | None:
-    """Deduce el doc_id de un archivo ya organizado a partir de su nombre estándar."""
+    """
+    Deduce el doc_id de un archivo ya organizado a partir de su nombre base,
+    soportando numeración corrida cuando faltaron documentos previos (ej. '2 Orden de pago 1.pdf').
+    """
     nom_low = nombre_archivo.strip().lower()
     otros_nom = str(catalogo["otros_documentos"]["nombre_archivo"]).strip().lower()
     if nom_low == otros_nom:
         return str(catalogo["otros_documentos"]["id"])
 
+    # Quitar número inicial y extensión .pdf (y posible sufijo ' 1', ' 2' de múltiples instancias)
+    stem = nom_low[:-4] if nom_low.endswith(".pdf") else nom_low
+    stem_sin_num = re.sub(r"^\d+\s+", "", stem).strip()
+    stem_sin_inst = re.sub(r"\s+\d+$", "", stem_sin_num).strip()
+
     for d in catalogo["documentos"]:
-        if nom_low == str(d["nombre_archivo"]).strip().lower():
-            return str(d["id"])
-        pref = str(d.get("prefijo_multiple") or "").strip().lower()
-        if pref and nom_low.startswith(pref + " ") and nom_low.endswith(".pdf"):
+        base_arch = str(d["nombre_archivo"]).strip().lower()
+        base_stem = base_arch[:-4] if base_arch.endswith(".pdf") else base_arch
+        base_sin_num = re.sub(r"^\d+\s+", "", base_stem).strip()
+        if stem_sin_num == base_sin_num or (d.get("permite_multiples", False) and stem_sin_inst == base_sin_num):
             return str(d["id"])
     return None
 

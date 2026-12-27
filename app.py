@@ -608,7 +608,7 @@ def _render_tabla_checklist(report: ContractReport) -> None:
             estado_badge = _badge_html("Faltante", "err")
             hojas_txt = "0"
             firmas_html = '<span style="color:#64748B;">—</span>'
-            obs = "No se encontró el archivo (se respeta la numeración)"
+            obs = "No se encontró el archivo"
         else:
             if d.cumple_todo:
                 estado_badge = _badge_html("Cumple", "ok")
@@ -882,7 +882,7 @@ def _mostrar_reporte(
         st.markdown(
             _alert_html(
                 "Organizado con novedades",
-                f"Los documentos encontrados quedaron renombrados respetando su numeración. "
+                f"Los documentos encontrados quedaron ordenados con numeración consecutiva en la carpeta. "
                 f"Pendientes por revisar: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas.",
                 "info",
             ),
