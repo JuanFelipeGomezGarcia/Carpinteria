@@ -231,6 +231,14 @@ if (-not (Test-Path $configFile)) {
     Write-Host "OK: Se conserva tu config.json actual." -ForegroundColor Green
 }
 
+# Evitar que Streamlit pida correo en el primer arranque
+$stDir = Join-Path $env:USERPROFILE ".streamlit"
+$stCreds = Join-Path $stDir "credentials.toml"
+if (-not (Test-Path $stCreds)) {
+    New-Item -ItemType Directory -Path $stDir -Force | Out-Null
+    Set-Content -Path $stCreds -Value "[general]`r`nemail = `"`"`r`n" -Encoding UTF8
+}
+
 # ------------------------------------------------------------------
 # PASO 6: Crear acceso directo en el Escritorio
 # ------------------------------------------------------------------
