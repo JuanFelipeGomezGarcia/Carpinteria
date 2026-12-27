@@ -11,6 +11,7 @@ from typing import Any, Callable
 from core.assembler import ensamblar_pdfs_contrato
 from core.classifier import (
     ClassificationResult,
+    _construir_resultado_por_id,
     clasificar_pagina_local,
     deduplicar_otros_documentos,
     deduplicar_paginas_documento,
@@ -19,6 +20,7 @@ from core.classifier import (
     reverificar_secciones_faltantes_con_rapidocr,
 )
 from core.history_manager import registrar_en_historial
+from core.learning_manager import registrar_correccion
 from core.ollama_fallback import (
     clasificar_pagina_con_ollama,
     verificar_conexion_ollama,
@@ -160,17 +162,72 @@ def organizar_contrato(
     llamadas_ollama_clasif = 0
 
     for idx, page in enumerate(pages):
-        clf = clasificar_pagina_local(page, catalogo, umbral_confianza=umbral_conf)
+        clf = clasificar_pagina_local(
+            page,
+            catalogo,
+            umbral_confianza=umbral_conf,
+            colegio=colegio_esperado or "",
+        )
         if clf.dudosa and ollama_activo and ollama_para_clasif:
             notificar(
                 0.65 + 0.10 * ((idx + 1) / max(1, len(pages))),
                 f"Consultando Ollama para página dudosa ({page.source_pdf.name} pág. {page.source_page_index + 1})...",
             )
             clf = clasificar_pagina_con_ollama(
-                page, clf, catalogo, ollama_url, ollama_modelo, timeout=ollama_timeout
+                page,
+                clf,
+                catalogo,
+                ollama_url,
+                ollama_modelo,
+                timeout=ollama_timeout,
+                colegio=colegio_esperado or "",
             )
             llamadas_ollama_clasif += 1
         clasificadas.append((page, clf))
+
+    return _ensamblar_y_auditar_desde_clasificaciones(
+        carpeta_contrato=carpeta_contrato,
+        clasificadas=clasificadas,
+        config=config,
+        catalogo=catalogo,
+        pdfs_entrada=[p.name for p in archivos_entrada],
+        archivos_no_sop=archivos_no_sop,
+        paginas_en_blanco=paginas_en_blanco,
+        fotos_convertidas=fotos_convertidas,
+        validacion_ctx=validacion_ctx,
+        ollama_activo=ollama_activo,
+        ollama_estado=ollama_estado,
+        llamadas_ollama_clasif=llamadas_ollama_clasif,
+        contrato_esperado=contrato_esperado,
+        t0=t0,
+        notificar=notificar,
+        registrar_historial=True,
+    )
+
+
+def _ensamblar_y_auditar_desde_clasificaciones(
+    carpeta_contrato: Path,
+    clasificadas: list[tuple[PageInfo, ClassificationResult]],
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    pdfs_entrada: list[str],
+    archivos_no_sop: list[str],
+    paginas_en_blanco: int,
+    fotos_convertidas: int,
+    validacion_ctx: Any,
+    ollama_activo: bool,
+    ollama_estado: str,
+    llamadas_ollama_clasif: int,
+    contrato_esperado: str | None,
+    t0: float,
+    notificar: Callable[[float, str], None],
+    registrar_historial: bool = True,
+) -> ContractReport:
+    """Agrupa, numera múltiples egresos (#9/#10/#11), verifica firmas, ensambla PDFs y construye ContractReport."""
+    ollama_url = str(config.get("ollama_url", "http://localhost:11434"))
+    ollama_modelo = str(config.get("ollama_modelo", "gemma3:4b"))
+    ollama_timeout = int(config.get("ollama_timeout_segundos", 180))
+    ollama_para_firmas = bool(config.get("usar_ollama_para_firmas_dudosas", True))
 
     # Paso 3: Agrupar por documento, ordenar páginas y separar múltiples egresos (#9, #10, #11)
     notificar(0.76, "Ordenando páginas y detectando múltiples egresos...")
@@ -191,6 +248,7 @@ def organizar_contrato(
 
     instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
     archivos_a_generar: list[tuple[str, str, list[tuple[PageInfo, ClassificationResult]]]] = []
+    paginas_por_archivo_final: dict[int, str] = {}
 
     for doc_spec in catalogo["documentos"]:
         doc_id = doc_spec["id"]
@@ -211,6 +269,8 @@ def organizar_contrato(
         instancias_por_doc[doc_id] = instancias
         for nombre_arch, inst_items in instancias:
             archivos_a_generar.append((doc_id, nombre_arch, inst_items))
+            for pg, _ in inst_items:
+                paginas_por_archivo_final[pg.global_index] = nombre_arch
 
     # Agrupar y deduplicar Otros documentos.pdf
     otros_id = catalogo["otros_documentos"]["id"]
@@ -218,9 +278,10 @@ def organizar_contrato(
     otros_items, advs_otros = deduplicar_otros_documentos(otros_raw)
     advertencias_generales.extend(advs_otros)
     if otros_items:
-        archivos_a_generar.append(
-            (otros_id, catalogo["otros_documentos"]["nombre_archivo"], otros_items)
-        )
+        otros_arch = catalogo["otros_documentos"]["nombre_archivo"]
+        archivos_a_generar.append((otros_id, otros_arch, otros_items))
+        for pg, _ in otros_items:
+            paginas_por_archivo_final[pg.global_index] = otros_arch
 
     # Cuadre financiero: suma de egresos (#11) vs valor del contrato
     validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
@@ -284,12 +345,13 @@ def organizar_contrato(
 
     # Paso 6: Construir reporte para pantalla (NO se guardan archivos resumen en la carpeta del contrato)
     notificar(0.97, "Generando checklist y resumen de revisión...")
+    pages = [p for p, _ in clasificadas]
     rotadas_total = sum(1 for p in pages if p.rotation_applied % 360 != 0)
 
     report = ContractReport(
         carpeta_contrato=str(carpeta_contrato),
         fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        pdfs_entrada=[p.name for p in archivos_entrada],
+        pdfs_entrada=pdfs_entrada,
         total_paginas_entrada=len(pages),
         documentos_auditoria=auditorias,
         otros_documentos_paginas=len(otros_items),
@@ -307,45 +369,127 @@ def organizar_contrato(
         validacion_financiera=validacion_fin,
         archivos_no_soportados=archivos_no_sop,
         advertencias_generales=advertencias_generales,
+        paginas_clasificadas=list(clasificadas),
+        paginas_por_archivo_final=paginas_por_archivo_final,
     )
 
     # Registrar en historial ligero local (meramente informativo, no cambia estado de carpetas)
-    try:
-        tot_ob = len(report.documentos_obligatorios)
-        ok_ob = len(report.documentos_ok)
-        tiene_14 = any(d.numero == 14 and d.encontrado for d in report.documentos_auditoria)
-        novs: list[str] = []
-        if validacion_ctx.warning_colegio:
-            novs.append("Colegio no coincide")
-        if validacion_ctx.warning_vigencia:
-            novs.append("Vigencia no coincide")
-        if validacion_ctx.warning_contrato:
-            novs.append("N° contrato no coincide/mezclado")
-        if validacion_fin.estado == "NO_CUADRA":
-            novs.append("Egresos no cuadran con valor contrato")
-        if archivos_no_sop:
-            novs.append(f"{len(archivos_no_sop)} archivo(s) no soportado(s)")
-        if report.documentos_faltantes:
-            novs.append(f"{len(report.documentos_faltantes)} faltante(s)")
-        if report.documentos_con_alerta_paginas:
-            novs.append(f"{len(report.documentos_con_alerta_paginas)} alerta(s) págs")
-        if report.alertas_firmas:
-            novs.append(f"{len(report.alertas_firmas)} alerta(s) firmas")
-        estado_hist = "Completo" if (ok_ob == tot_ob and not novs) else "Con novedades"
-        registrar_en_historial(
-            fecha=report.fecha_proceso,
-            colegio=validacion_ctx.colegio_esperado or "",
-            vigencia=validacion_ctx.vigencia_esperada or "",
-            contrato=contrato_esperado or carpeta_contrato.name,
-            carpeta=str(carpeta_contrato),
-            estado=estado_hist,
-            resumen_checklist=f"{ok_ob}/{tot_ob}",
-            tiene_doc_14=tiene_14,
-            novedades=" | ".join(novs) if novs else "Sin novedades",
-            duracion_segundos=report.duracion_segundos,
-        )
-    except Exception:
-        pass
+    if registrar_historial:
+        try:
+            tot_ob = len(report.documentos_obligatorios)
+            ok_ob = len(report.documentos_ok)
+            tiene_14 = any(d.numero == 14 and d.encontrado for d in report.documentos_auditoria)
+            novs: list[str] = []
+            if validacion_ctx.warning_colegio:
+                novs.append("Colegio no coincide")
+            if validacion_ctx.warning_vigencia:
+                novs.append("Vigencia no coincide")
+            if validacion_ctx.warning_contrato:
+                novs.append("N° contrato no coincide/mezclado")
+            if validacion_fin.estado == "NO_CUADRA":
+                novs.append("Egresos no cuadran con valor contrato")
+            if archivos_no_sop:
+                novs.append(f"{len(archivos_no_sop)} archivo(s) no soportado(s)")
+            if report.documentos_faltantes:
+                novs.append(f"{len(report.documentos_faltantes)} faltante(s)")
+            if report.documentos_con_alerta_paginas:
+                novs.append(f"{len(report.documentos_con_alerta_paginas)} alerta(s) págs")
+            if report.alertas_firmas:
+                novs.append(f"{len(report.alertas_firmas)} alerta(s) firmas")
+            estado_hist = "Completo" if (ok_ob == tot_ob and not novs) else "Con novedades"
+            registrar_en_historial(
+                fecha=report.fecha_proceso,
+                colegio=validacion_ctx.colegio_esperado or "",
+                vigencia=validacion_ctx.vigencia_esperada or "",
+                contrato=contrato_esperado or carpeta_contrato.name,
+                carpeta=str(carpeta_contrato),
+                estado=estado_hist,
+                resumen_checklist=f"{ok_ob}/{tot_ob}",
+                tiene_doc_14=tiene_14,
+                novedades=" | ".join(novs) if novs else "Sin novedades",
+                duracion_segundos=report.duracion_segundos,
+            )
+        except Exception:
+            pass
 
     notificar(1.0, "¡Proceso completado!")
     return report
+
+
+def reorganizar_con_correcciones(
+    report: ContractReport,
+    correcciones: dict[int, str],
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    ensenar: bool = True,
+) -> tuple[ContractReport, int]:
+    """
+    Aplica correcciones de clasificación elegidas por la usuaria sobre el contrato ya leído
+    (sin repetir OCR), recalcula numeración de múltiples egresos (#9/#10/#11), firmas,
+    cuadre financiero y re-ensambla todos los PDFs de la carpeta.
+
+    Si `ensenar=True`, guarda cada corrección en `aprendizaje.json` para futuros contratos.
+    Retorna `(nuevo_reporte, cantidad_reglas_aprendidas)`.
+    """
+    if not report.paginas_clasificadas or not correcciones:
+        return report, 0
+
+    t0 = time.time()
+    carpeta_contrato = Path(report.carpeta_contrato)
+    colegio = report.validacion_contexto.colegio_esperado or ""
+    nuevas_clasif: list[tuple[PageInfo, ClassificationResult]] = []
+    aprendidas = 0
+
+    for page, clf in report.paginas_clasificadas:
+        nuevo_doc_id = correcciones.get(page.global_index)
+        if nuevo_doc_id and nuevo_doc_id != clf.doc_id:
+            nuevo_clf = _construir_resultado_por_id(
+                page=page,
+                doc_id=nuevo_doc_id,
+                catalogo=catalogo,
+                confianza=1.0,
+                metodo="correccion_usuario",
+                razon=f"Corregido manualmente desde {clf.doc_id}",
+                dudosa=False,
+            )
+            if ensenar:
+                registrar_correccion(
+                    page=page,
+                    doc_id_correcto=nuevo_clf.doc_id,
+                    doc_nombre_correcto=nuevo_clf.doc_nombre,
+                    origen_doc_id=clf.doc_id,
+                    colegio=colegio,
+                )
+                aprendidas += 1
+            nuevas_clasif.append((page, nuevo_clf))
+        else:
+            nuevas_clasif.append((page, clf))
+
+    ollama_hab = bool(config.get("ollama_habilitado", True))
+    ollama_activo = False
+    ollama_estado = report.ollama_estado
+    if ollama_hab:
+        ollama_activo, ollama_estado, _ = verificar_conexion_ollama(
+            str(config.get("ollama_url", "http://localhost:11434")),
+            str(config.get("ollama_modelo", "gemma3:4b")),
+        )
+
+    nuevo_report = _ensamblar_y_auditar_desde_clasificaciones(
+        carpeta_contrato=carpeta_contrato,
+        clasificadas=nuevas_clasif,
+        config=config,
+        catalogo=catalogo,
+        pdfs_entrada=report.pdfs_entrada,
+        archivos_no_sop=report.archivos_no_soportados,
+        paginas_en_blanco=report.paginas_en_blanco_omitidas,
+        fotos_convertidas=report.fotos_convertidas,
+        validacion_ctx=report.validacion_contexto,
+        ollama_activo=ollama_activo,
+        ollama_estado=ollama_estado,
+        llamadas_ollama_clasif=report.llamadas_ollama_clasificacion,
+        contrato_esperado=report.validacion_contexto.contrato_esperado,
+        t0=t0,
+        notificar=lambda _p, _m: None,
+        registrar_historial=True,
+    )
+    return nuevo_report, aprendidas

@@ -165,6 +165,7 @@ def clasificar_pagina_con_ollama(
     url: str,
     modelo: str,
     timeout: int = 180,
+    colegio: str = "",
 ) -> ClassificationResult:
     """
     Usa Ollama visual únicamente cuando la clasificación local por OCR quedó dudosa.
@@ -190,6 +191,17 @@ def clasificar_pagina_con_ollama(
         "Cualquier otro soporte (Certificado de Disponibilidad de TESORERIA / CDT, Certificado de inhabilidades, RUT, factura, cédula, seguridad social, póliza, cotización)."
     )
 
+    from core.learning_manager import obtener_pistas_para_ollama
+
+    pistas = obtener_pistas_para_ollama(page, colegio=colegio, max_pistas=4)
+    bloque_pistas = ""
+    if pistas:
+        lineas_p = "\n".join(
+            f"- Si el encabezado se parece a '{p['titulo_preview']}' -> doc_id='{p['doc_id']}'."
+            for p in pistas
+        )
+        bloque_pistas = f"\nEJEMPLOS CORREGIDOS PREVIAMENTE POR EL USUARIO:\n{lineas_p}\n"
+
     prompt = (
         "Eres un auditor de contratos escolares en Colombia. "
         "Primero lee el TÍTULO exacto de la parte superior de la imagen, y luego elige el ID correspondiente de esta lista:\n"
@@ -199,6 +211,7 @@ def clasificar_pagina_con_ollama(
         "- Si el título dice 'CERTIFICADO DE DISPONIBILIDAD DE TESORERÍA' (CDT) -> doc_id='otros_documentos'.\n"
         "- Si el título dice 'COMPROBANTE DE EGRESO' -> doc_id='egreso'.\n"
         "- Si el título dice 'CERTIFICADO DE REGISTRO PRESUPUESTAL' -> doc_id='rp'.\n"
+        f"{bloque_pistas}"
         "Responde SOLO en JSON."
     )
 

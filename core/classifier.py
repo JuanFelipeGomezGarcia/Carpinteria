@@ -93,15 +93,65 @@ def detectar_secciones_pagina(page: PageInfo, doc_spec: dict[str, Any]) -> list[
     return detectar_secciones_texto(page.full_text, doc_spec)
 
 
+def _construir_resultado_por_id(
+    page: PageInfo,
+    doc_id: str,
+    catalogo: dict[str, Any],
+    confianza: float,
+    metodo: str,
+    razon: str,
+    dudosa: bool = False,
+) -> ClassificationResult:
+    otros_spec = catalogo["otros_documentos"]
+    if doc_id == otros_spec["id"]:
+        return ClassificationResult(
+            doc_id=otros_spec["id"],
+            doc_numero=None,
+            doc_nombre="Otros documentos",
+            nombre_archivo=otros_spec["nombre_archivo"],
+            confianza=confianza,
+            dudosa=dudosa,
+            metodo=metodo,
+            razon=razon,
+        )
+    spec = next((d for d in catalogo["documentos"] if d["id"] == doc_id), None)
+    if spec is None:
+        return ClassificationResult(
+            doc_id=otros_spec["id"],
+            doc_numero=None,
+            doc_nombre="Otros documentos",
+            nombre_archivo=otros_spec["nombre_archivo"],
+            confianza=0.5,
+            dudosa=True,
+            metodo=metodo,
+            razon=f"ID desconocido ({doc_id}) -> Otros documentos",
+        )
+    return ClassificationResult(
+        doc_id=spec["id"],
+        doc_numero=int(spec["numero"]),
+        doc_nombre=spec["nombre"],
+        nombre_archivo=spec["nombre_archivo"],
+        confianza=confianza,
+        dudosa=dudosa,
+        metodo=metodo,
+        secciones_encontradas=detectar_secciones_pagina(page, spec),
+        razon=razon,
+    )
+
+
 def clasificar_pagina_local(
     page: PageInfo,
     catalogo: dict[str, Any],
     umbral_confianza: float = 0.65,
+    colegio: str = "",
 ) -> ClassificationResult:
     """
-    Clasifica una página usando reglas del catálogo sobre texto nativo / OCR.
+    Clasifica una página usando reglas del catálogo sobre texto nativo / OCR
+    y la memoria de correcciones aprendidas (`aprendizaje.json`).
     Tolerante a palabras pegadas por OCR y a tildes mal leídas.
     """
+    from core.learning_manager import buscar_coincidencia_aprendida
+
     norm_full = normalize_text(page.full_text)
     norm_title = normalize_text(page.title_text or page.header_text)
     norm_header = normalize_text(page.header_text)
@@ -128,6 +178,20 @@ def clasificar_pagina_local(
     # Verificar primero si el TÍTULO corresponde a un documento de soporte conocido (ej. CDT o Inhabilidades)
     otro_en_titulo = _es_otro_documento_conocido(compact_title, compact_title)
     if otro_en_titulo is not None:
+        aprendido = buscar_coincidencia_aprendida(
+            page, doc_id_actual=otros_spec["id"], colegio=colegio, umbral_base=0.68
+        )
+        if aprendido is not None and aprendido[0] != otros_spec["id"]:
+            did_ap, sc_ap, ej_ap = aprendido
+            return _construir_resultado_por_id(
+                page,
+                did_ap,
+                catalogo,
+                confianza=sc_ap,
+                metodo="aprendizaje_local",
+                razon=f"Corrección aprendida ({sc_ap:.2f}, ref: {ej_ap.get('titulo_preview', '')[:45]})",
+                dudosa=False,
+            )
         return ClassificationResult(
             doc_id=otros_spec["id"],
             doc_numero=None,
@@ -215,6 +279,20 @@ def clasificar_pagina_local(
             mejor_razon = ", ".join(razones)
 
     if mejor_doc is not None and mejor_score >= umbral_confianza:
+        override = buscar_coincidencia_aprendida(
+            page, doc_id_actual=mejor_doc["id"], colegio=colegio
+        )
+        if override is not None:
+            did_ap, sc_ap, ej_ap = override
+            return _construir_resultado_por_id(
+                page,
+                did_ap,
+                catalogo,
+                confianza=sc_ap,
+                metodo="aprendizaje_local",
+                razon=f"Corrección aprendida ({sc_ap:.2f}, ref: {ej_ap.get('titulo_preview', '')[:45]})",
+                dudosa=False,
+            )
         secciones = detectar_secciones_pagina(page, mejor_doc)
         return ClassificationResult(
             doc_id=mejor_doc["id"],
@@ -226,6 +304,22 @@ def clasificar_pagina_local(
             metodo="ocr_reglas",
             secciones_encontradas=secciones,
             razon=mejor_razon,
+        )
+
+    # Antes de enviar a Otros documentos o marcar dudosa, consultar la memoria aprendida local
+    aprendido = buscar_coincidencia_aprendida(
+        page, doc_id_actual=otros_spec["id"], colegio=colegio
+    )
+    if aprendido is not None:
+        did_ap, sc_ap, ej_ap = aprendido
+        return _construir_resultado_por_id(
+            page,
+            did_ap,
+            catalogo,
+            confianza=sc_ap,
+            metodo="aprendizaje_local",
+            razon=f"Aprendizaje local ({sc_ap:.2f}, ref: {ej_ap.get('titulo_preview', '')[:45]})",
+            dudosa=False,
         )
 
     otro_en_cuerpo = _es_otro_documento_conocido(compact_full, compact_title)

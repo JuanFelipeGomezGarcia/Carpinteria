@@ -6,13 +6,22 @@ import html
 import os
 import subprocess
 from pathlib import Path
+from typing import Callable
 
+import cv2
 import streamlit as st
 
 from core.config_manager import limpiar_ruta_usuario, load_catalog, load_config, save_config
 from core.history_manager import cargar_historial, limpiar_historial
+from core.learning_manager import (
+    cargar_aprendizaje,
+    eliminar_correccion,
+    exportar_aprendizaje_json,
+    importar_aprendizaje_json,
+    limpiar_aprendizaje,
+)
 from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
-from core.pipeline import organizar_contrato
+from core.pipeline import organizar_contrato, reorganizar_con_correcciones
 from core.scanner import (
     es_archivo_imagen,
     es_ruta_dentro_de,
@@ -661,12 +670,170 @@ def _render_tabla_checklist(report: ContractReport) -> None:
     st.markdown(tabla, unsafe_allow_html=True)
 
 
-def _mostrar_reporte(report: ContractReport) -> None:
+def _miniatura_pagina_bytes(img_bgr: object, max_ancho: int = 520) -> bytes | None:
+    """Genera una miniatura JPEG ligera para revisar páginas en el panel de corrección."""
+    if img_bgr is None:
+        return None
+    try:
+        h, w = img_bgr.shape[:2]  # type: ignore[attr-defined]
+        if w > max_ancho:
+            escala = max_ancho / float(w)
+            img_bgr = cv2.resize(img_bgr, (max_ancho, int(h * escala)), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        return buf.tobytes() if ok else None
+    except Exception:
+        return None
+
+
+def _render_panel_correccion(
+    report: ContractReport,
+    config: dict,
+    catalogo: dict,
+    contexto_key: str,
+    on_report_updated: Callable[[ContractReport], None],
+) -> None:
+    """Panel interactivo para reasignar páginas mal clasificadas, reordenar y enseñar al programa."""
+    if not report.paginas_clasificadas:
+        return
+
+    n_otros = sum(1 for _, clf in report.paginas_clasificadas if clf.doc_id == "otros_documentos")
+    titulo_exp = (
+        f"Corregir clasificación y enseñar ({n_otros} pág. en Otros documentos)"
+        if n_otros > 0
+        else "Corregir clasificación y enseñar al programa"
+    )
+
+    with st.expander(titulo_exp, expanded=False):
+        st.caption(
+            "Si alguna página cayó en Otros documentos o en un documento equivocado, cámbiale el tipo aquí y "
+            "presiona Aplicar correcciones y reordenar. Para documentos que pueden ser varios (Actas de recibido, "
+            "Órdenes de pago y Egresos), el programa recalcula automáticamente la numeración (1, 2, 3, 4…) y "
+            "guarda lo aprendido para futuros contratos."
+        )
+
+        # Opciones de clasificación (1..14 + Otros documentos)
+        opciones_doc: list[tuple[str, str]] = []
+        for d in catalogo["documentos"]:
+            suf = " (admite varios)" if d.get("permite_multiples", False) else ""
+            opciones_doc.append((d["id"], f"{d['numero']} - {d['nombre']}{suf}"))
+        opciones_doc.append((catalogo["otros_documentos"]["id"], "Otros documentos"))
+
+        doc_ids_ord = [o[0] for o in opciones_doc]
+        doc_labels = {o[0]: o[1] for o in opciones_doc}
+
+        # Filtro de vista: por defecto Otros documentos si hay páginas ahí
+        archivos_presentes = sorted(
+            set(report.paginas_por_archivo_final.values())
+            | {clf.nombre_archivo for _, clf in report.paginas_clasificadas}
+        )
+        filtro_opts = []
+        if n_otros > 0:
+            filtro_opts.append(f"Solo Otros documentos ({n_otros} pág.)")
+        filtro_opts.append(f"Todas las páginas del contrato ({len(report.paginas_clasificadas)} pág.)")
+        for arch in archivos_presentes:
+            if arch != catalogo["otros_documentos"]["nombre_archivo"]:
+                filtro_opts.append(f"Archivo: {arch}")
+
+        filtro_sel = st.selectbox(
+            "Mostrar páginas de",
+            options=filtro_opts,
+            index=0,
+            key=f"corr_filtro_{contexto_key}",
+        )
+
+        if filtro_sel.startswith("Solo Otros documentos"):
+            items_visibles = [
+                (pg, clf) for pg, clf in report.paginas_clasificadas if clf.doc_id == "otros_documentos"
+            ]
+        elif filtro_sel.startswith("Archivo: "):
+            arch_obj = filtro_sel.removeprefix("Archivo: ")
+            items_visibles = [
+                (pg, clf)
+                for pg, clf in report.paginas_clasificadas
+                if report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo) == arch_obj
+            ]
+        else:
+            items_visibles = list(report.paginas_clasificadas)
+
+        if not items_visibles:
+            st.info("No hay páginas para mostrar con este filtro.")
+            return
+
+        correcciones_sel: dict[int, str] = {}
+        cols = st.columns(2)
+        for idx, (pg, clf) in enumerate(items_visibles):
+            arch_actual = report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo)
+            with cols[idx % 2]:
+                with st.container(border=True):
+                    st.markdown(
+                        f"**Pág. #{pg.global_index + 1}** &nbsp; {_badge_html(arch_actual, 'muted')}",
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(f"Origen: {pg.source_pdf.name} (pág. {pg.source_page_index + 1}) · Método: {clf.metodo}")
+                    mini = _miniatura_pagina_bytes(pg.image_bgr)
+                    if mini:
+                        st.image(mini, width="stretch")
+                    idx_actual = doc_ids_ord.index(clf.doc_id) if clf.doc_id in doc_ids_ord else len(doc_ids_ord) - 1
+                    nuevo_id = st.selectbox(
+                        "Clasificar como",
+                        options=doc_ids_ord,
+                        index=idx_actual,
+                        format_func=lambda x: doc_labels.get(x, x),
+                        filter_mode="contains",
+                        key=f"corr_pg_{contexto_key}_{report.fecha_proceso}_{pg.global_index}",
+                    )
+                    if nuevo_id != clf.doc_id:
+                        correcciones_sel[pg.global_index] = nuevo_id
+
+        c_chk, c_btn = st.columns([3, 2])
+        with c_chk:
+            ensenar_chk = st.checkbox(
+                "Recordar estas correcciones para futuros contratos (aprendizaje local)",
+                value=True,
+                key=f"corr_ensenar_{contexto_key}",
+            )
+        with c_btn:
+            aplicar = st.button(
+                f"Aplicar correcciones y reordenar ({len(correcciones_sel)})",
+                type="primary",
+                width="stretch",
+                disabled=(len(correcciones_sel) == 0),
+                key=f"corr_btn_apply_{contexto_key}",
+            )
+
+        if aplicar and correcciones_sel:
+            with st.spinner("Reordenando archivos, recalculando numeración de egresos y guardando aprendizaje…"):
+                nuevo_rep, n_ap = reorganizar_con_correcciones(
+                    report=report,
+                    correcciones=correcciones_sel,
+                    config=config,
+                    catalogo=catalogo,
+                    ensenar=ensenar_chk,
+                )
+            on_report_updated(nuevo_rep)
+            msg_ap = f" y se guardaron {n_ap} regla(s) nueva(s) en el aprendizaje local" if n_ap > 0 else ""
+            st.session_state[f"corr_ok_msg_{contexto_key}"] = (
+                f"Contrato reordenado con {len(correcciones_sel)} corrección(es){msg_ap}."
+            )
+            st.rerun()
+
+
+def _mostrar_reporte(
+    report: ContractReport,
+    config: dict | None = None,
+    catalogo: dict | None = None,
+    contexto_key: str = "ind",
+    on_report_updated: Callable[[ContractReport], None] | None = None,
+) -> None:
     nombre_cto = Path(report.carpeta_contrato).name
     st.markdown(
         f'<div class="erp-section-title">Resumen de revisión — {_esc(nombre_cto)}</div>',
         unsafe_allow_html=True,
     )
+
+    ok_corr_msg = st.session_state.pop(f"corr_ok_msg_{contexto_key}", None)
+    if ok_corr_msg:
+        st.markdown(_alert_html("Corrección aplicada", ok_corr_msg, "ok"), unsafe_allow_html=True)
 
     if report.errores:
         for err in report.errores:
@@ -794,7 +961,17 @@ def _mostrar_reporte(report: ContractReport) -> None:
                             width="stretch",
                         )
 
-    # 6. Detalle técnico colapsable
+    # 6. Corrección manual y aprendizaje continuo
+    if config is not None and catalogo is not None and on_report_updated is not None:
+        _render_panel_correccion(
+            report=report,
+            config=config,
+            catalogo=catalogo,
+            contexto_key=contexto_key,
+            on_report_updated=on_report_updated,
+        )
+
+    # 7. Detalle técnico colapsable
     with st.expander("Detalle técnico y recortes de todas las firmas"):
         st.caption(
             f"Colegio: {vc.colegio_esperado or '—'} (OCR: {vc.colegio_detectado or '—'}) | "
@@ -842,6 +1019,10 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
             if colegio_sel
             else []
         )
+        if len(vigencias) == 1 and st.session_state.get("ind_vigencia") != vigencias[0]:
+            st.session_state["ind_vigencia"] = vigencias[0]
+        elif not vigencias and st.session_state.get("ind_vigencia") is not None:
+            st.session_state["ind_vigencia"] = None
         vigencia_sel = st.selectbox(
             "Vigencia (Año)",
             options=vigencias,
@@ -949,10 +1130,23 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
         "ultimo_reporte" in st.session_state
         and st.session_state.get("ultima_carpeta") == str(carpeta_contrato)
     ):
-        _mostrar_reporte(st.session_state["ultimo_reporte"])
+        def _upd_ind(nuevo_rep: ContractReport) -> None:
+            st.session_state["ultimo_reporte"] = nuevo_rep
+
+        _mostrar_reporte(
+            st.session_state["ultimo_reporte"],
+            config=config,
+            catalogo=catalogo,
+            contexto_key="ind",
+            on_report_updated=_upd_ind,
+        )
 
 
-def _render_tablero_lote(lote_res: list[tuple[str, ContractReport]]) -> None:
+def _render_tablero_lote(
+    lote_res: list[tuple[str, ContractReport]],
+    config: dict,
+    catalogo: dict,
+) -> None:
     st.markdown(
         '<div class="erp-section-title">Tablero resumen del lote</div>',
         unsafe_allow_html=True,
@@ -1048,9 +1242,18 @@ def _render_tablero_lote(lote_res: list[tuple[str, ContractReport]]) -> None:
         filter_mode="contains",
         key="lote_ver_detalle",
     )
-    for etq, rep in lote_res:
+    for idx_lote, (etq, rep) in enumerate(lote_res):
         if etq == sel_detalle:
-            _mostrar_reporte(rep)
+            def _upd_lote(nuevo_rep: ContractReport, _i: int = idx_lote, _etq: str = etq) -> None:
+                st.session_state["ultimo_lote"][_i] = (_etq, nuevo_rep)
+
+            _mostrar_reporte(
+                rep,
+                config=config,
+                catalogo=catalogo,
+                contexto_key=f"lote_{idx_lote}",
+                on_report_updated=_upd_lote,
+            )
             break
 
 
@@ -1080,6 +1283,10 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 if colegio_sel
                 else []
             )
+            if len(vigencias) == 1 and st.session_state.get("lote_vigencia") != vigencias[0]:
+                st.session_state["lote_vigencia"] = vigencias[0]
+            elif not vigencias and st.session_state.get("lote_vigencia") is not None:
+                st.session_state["lote_vigencia"] = None
             vigencia_sel = st.selectbox(
                 "Vigencia (Año)",
                 options=vigencias,
@@ -1255,7 +1462,7 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
             st.session_state["ultimo_lote"] = resultados_lote
 
     if st.session_state.get("ultimo_lote"):
-        _render_tablero_lote(st.session_state["ultimo_lote"])
+        _render_tablero_lote(st.session_state["ultimo_lote"], config, catalogo)
 
 
 def _render_tab_historial() -> None:
@@ -1444,6 +1651,65 @@ def main() -> None:
                     f"Limpieza automática: se eliminaron {elim_auto} respaldo(s) de _originales "
                     f"con más de {int(config.get('dias_retencion_originales', 30))} días."
                 )
+
+        st.divider()
+        st.subheader("Aprendizaje local")
+        reglas_ap = cargar_aprendizaje()
+        st.caption(f"Reglas enseñadas guardadas: **{len(reglas_ap)}** (en `aprendizaje.json`).")
+        if reglas_ap:
+            with st.expander(f"Ver o borrar reglas aprendidas ({len(reglas_ap)})"):
+                for reg in reglas_ap[:40]:
+                    rid = str(reg.get("id", ""))
+                    st.markdown(
+                        f"**{_esc(reg.get('doc_nombre', reg.get('doc_id', '')))}** "
+                        f"({ _esc(reg.get('colegio') or 'General') })",
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(f"{reg.get('fecha', '')} · {reg.get('titulo_preview', '')}")
+                    if st.button("Borrar regla", key=f"ap_del_{rid}", width="stretch"):
+                        eliminar_correccion(rid)
+                        st.rerun()
+
+            st.download_button(
+                "Exportar aprendizaje (JSON)",
+                data=exportar_aprendizaje_json().encode("utf-8"),
+                file_name="aprendizaje_contratos.json",
+                mime="application/json",
+                width="stretch",
+            )
+            if not st.session_state.get("confirm_limpiar_ap", False):
+                if st.button("Borrar todo lo aprendido", width="stretch", key="ap_btn_clear"):
+                    st.session_state["confirm_limpiar_ap"] = True
+                    st.rerun()
+            else:
+                ca1, ca2 = st.columns(2)
+                with ca1:
+                    if st.button("Confirmar", type="primary", width="stretch", key="ap_btn_clear_yes"):
+                        limpiar_aprendizaje()
+                        st.session_state["confirm_limpiar_ap"] = False
+                        st.rerun()
+                with ca2:
+                    if st.button("Cancelar", width="stretch", key="ap_btn_clear_no"):
+                        st.session_state["confirm_limpiar_ap"] = False
+                        st.rerun()
+
+        arch_imp = st.file_uploader(
+            "Importar aprendizaje (JSON)",
+            type=["json"],
+            key="ap_file_import",
+            help="Permite traer reglas aprendidas desde otro computador.",
+        )
+        if arch_imp is not None:
+            if st.button("Fusionar aprendizaje importado", width="stretch", key="ap_btn_imp_go"):
+                ok_imp, msg_imp, _ = importar_aprendizaje_json(
+                    arch_imp.getvalue().decode("utf-8", errors="ignore"),
+                    catalogo,
+                )
+                if ok_imp:
+                    st.success(msg_imp)
+                    st.rerun()
+                else:
+                    st.error(msg_imp)
 
         st.divider()
         st.subheader("Actualizaciones")

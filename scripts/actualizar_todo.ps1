@@ -9,7 +9,7 @@ $RootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RootDir
 
 $RepoZipUrl = "https://github.com/JuanFelipeGomezGarcia/Carpinteria/archive/refs/heads/main.zip"
-$Preservar = @(".venv", ".git", "config.json", "historial.json", "muestra", "instituciones", "_muestras")
+$Preservar = @(".venv", ".git", "config.json", "historial.json", "aprendizaje.json", "muestra", "instituciones", "_muestras")
 
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  Actualizador - Organizador de Contratos Escolares" -ForegroundColor Cyan

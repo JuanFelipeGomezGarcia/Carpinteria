@@ -142,6 +142,10 @@ class ContractReport:
     errores: list[str] = field(default_factory=list)
     resumen_html_path: str | None = None
     resumen_json_path: str | None = None
+    paginas_clasificadas: list[tuple[PageInfo, ClassificationResult]] = field(
+        default_factory=list, repr=False
+    )
+    paginas_por_archivo_final: dict[int, str] = field(default_factory=dict, repr=False)
 
     @property
     def documentos_obligatorios(self) -> list[DocumentAudit]:
