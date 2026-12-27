@@ -75,10 +75,10 @@ def _es_otro_documento_conocido(compact_full: str, compact_title: str) -> str | 
     return None
 
 
-def detectar_secciones_pagina(page: PageInfo, doc_spec: dict[str, Any]) -> list[int]:
-    """Devuelve la lista ordenada de números de sección detectados en la página."""
-    norm_full = normalize_text(page.full_text)
-    compact_full = compact_normalize(page.full_text)
+def detectar_secciones_texto(texto: str, doc_spec: dict[str, Any]) -> list[int]:
+    """Devuelve la lista ordenada de números de sección detectados en un texto dado."""
+    norm_full = normalize_text(texto)
+    compact_full = compact_normalize(texto)
     encontradas: list[int] = []
     for sec in doc_spec.get("secciones_orden", []):
         for pat in sec.get("patrones", []):
@@ -86,6 +86,11 @@ def detectar_secciones_pagina(page: PageInfo, doc_spec: dict[str, Any]) -> list[
                 encontradas.append(int(sec["orden"]))
                 break
     return sorted(set(encontradas))
+
+
+def detectar_secciones_pagina(page: PageInfo, doc_spec: dict[str, Any]) -> list[int]:
+    """Devuelve la lista ordenada de números de sección detectados en la página."""
+    return detectar_secciones_texto(page.full_text, doc_spec)
 
 
 def clasificar_pagina_local(
@@ -596,4 +601,93 @@ def dividir_instancias_multiples(
         resultado.append((f"{prefijo} {idx}.pdf", entry[2]))
 
     return resultado, advertencias
+
+
+def reverificar_secciones_faltantes_con_rapidocr(
+    doc_spec: dict[str, Any],
+    instancias: list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]],
+) -> None:
+    """
+    Segunda opinión quirúrgica con RapidOCR antes de reportar secciones/cláusulas
+    faltantes en documentos escaneados de varias páginas.
+
+    Cuando Windows OCR omite una palabra o distorsiona un título subrayado
+    (ej. 'CLÁUSULA CUARTA'), esta función re-lee únicamente las 1–2 páginas
+    candidatas donde debería estar la sección faltante usando RapidOCR (sin
+    mutar page.boxes). Si la sección realmente falta porque falta una hoja,
+    RapidOCR tampoco la encontrará y la alerta se mantiene con 100% de certeza.
+    """
+    secciones_spec = doc_spec.get("secciones_orden", [])
+    if len(secciones_spec) <= 1 or not instancias:
+        return
+    if doc_spec.get("permite_multiples", False) and len(instancias) > 1:
+        return
+
+    obligatorias = [int(s["orden"]) for s in secciones_spec if s.get("obligatoria", True)]
+    if not obligatorias:
+        return
+
+    todos_items = [item for _, items_inst in instancias for item in items_inst]
+    presentes: set[int] = set()
+    for _, clf in todos_items:
+        presentes.update(clf.secciones_encontradas)
+
+    faltantes = [s for s in obligatorias if s not in presentes]
+    if not faltantes:
+        return
+
+    # Elegir páginas escaneadas candidatas priorizando las que rodean cada sección faltante
+    prioridad_idx: list[int] = []
+    for sec_m in faltantes:
+        for idx, (page, clf) in enumerate(todos_items):
+            if page.source_type != "escaneado_winocr" or page.image_bgr is None:
+                continue
+            secs = clf.secciones_encontradas
+            if secs and min(secs) < sec_m < max(secs):
+                if idx not in prioridad_idx:
+                    prioridad_idx.append(idx)
+
+    # También incluir páginas fronterizas (última con sección < m y primera con sección > m)
+    for sec_m in faltantes:
+        prev_idx = None
+        next_idx = None
+        for idx, (page, clf) in enumerate(todos_items):
+            secs = clf.secciones_encontradas
+            if secs and min(secs) < sec_m:
+                prev_idx = idx
+            if next_idx is None and secs and max(secs) > sec_m:
+                next_idx = idx
+        for cand in (prev_idx, next_idx):
+            if (
+                cand is not None
+                and cand not in prioridad_idx
+                and todos_items[cand][0].source_type == "escaneado_winocr"
+                and todos_items[cand][0].image_bgr is not None
+            ):
+                prioridad_idx.append(cand)
+
+    if not prioridad_idx:
+        return
+
+    from core.pdf_processor import _boxes_to_text_zones, _run_rapidocr
+
+    faltantes_restantes = set(faltantes)
+    for idx in prioridad_idx:
+        if not faltantes_restantes:
+            break
+        page, clf = todos_items[idx]
+        if page.image_bgr is None:
+            continue
+        try:
+            boxes_r, _ = _run_rapidocr(page.image_bgr)
+        except Exception:
+            continue
+        if not boxes_r:
+            continue
+        txt_r, _, _ = _boxes_to_text_zones(boxes_r, page.height)
+        nuevas = detectar_secciones_texto(txt_r, doc_spec)
+        recuperadas = [s for s in nuevas if s in faltantes_restantes]
+        if recuperadas:
+            clf.secciones_encontradas = sorted(set(clf.secciones_encontradas) | set(recuperadas))
+            faltantes_restantes -= set(recuperadas)
 

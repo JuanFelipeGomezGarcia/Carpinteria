@@ -22,5 +22,5 @@ echo   Organizador de Contratos Escolares
 echo   No cierres esta ventana mientras uses la app en el navegador.
 echo ============================================================
 echo.
-".venv\Scripts\python.exe" -m streamlit run app.py
+".venv\Scripts\python.exe" -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 pause

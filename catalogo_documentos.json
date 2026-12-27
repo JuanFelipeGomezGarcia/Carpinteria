@@ -262,25 +262,25 @@
           "orden": 1,
           "nombre": "Cláusula Primera - Objeto",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+PRIMERA", "DATOS\\s+DEL\\s+CONTRATANTE", "CELEBRAN\\s+EL\\s+PRESENTE\\s+CONTRATO"]
+          "patrones": ["CLAUSULA\\s+PRIMERA", "PRIMERA\\s*-\\s*OBJETO", "DATOS\\s+DEL\\s+CONTRATANTE", "CELEBRAN\\s+EL\\s+PRESENTE\\s+CONTRATO"]
         },
         {
           "orden": 2,
           "nombre": "Cláusula Segunda - Obligaciones contratista",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+SEGUNDA", "SEGUNDA\\s*-\\s*OBLIGACIONES", "CALIDAD\\s+CARACTERISTICAS\\s+TECNICAS"]
+          "patrones": ["CLAUSULA\\s+SEGUNDA", "SEGUNDA\\s*-\\s*OBLIGACIONES", "CALIDAD\\s+CARACTERISTICAS\\s+TECNICAS", "ENTREGAR\\s+A\\s+SATISFACCION\\s+LOS\\s+BIENES"]
         },
         {
           "orden": 3,
           "nombre": "Cláusula Tercera - Obligaciones contratante",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+TERCERA", "OBLIGACIONES\\s+DEL\\s+CONTRATANTE", "PRESTAR\\s+SU\\s+COLABORACION"]
+          "patrones": ["CLAUSULA\\s+TERCERA", "TERCERA\\s*-\\s*OBLIGACIONES", "OBLIGACIONES\\s+DEL\\s+CONTRATANTE", "PRESTAR\\s+SU\\s+COLABORACION"]
         },
         {
           "orden": 4,
           "nombre": "Cláusula Cuarta - Responsabilidad",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+CUARTA", "RESPONSABLE\\s+POR\\s+EL\\s+CUMPLIMIENTO\\s+DEL\\s+OBJETO"]
+          "patrones": ["CLAUSULA\\s+CUARTA", "CUARTA\\s*-\\s*RESPONSABILID", "CONTRATISTA\\s+ES\\s+RESPONSABLE", "CUMPLIMIENTO\\s+DEL\\s+OBJETO\\s+ESTABLECIDO", "DANOS\\s+ESPECIALES"]
         },
         {
           "orden": 5,
@@ -292,13 +292,13 @@
           "orden": 6,
           "nombre": "Cláusula Sexta - Valor y forma de pago",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+SEXTA", "VALOR\\s+DEL\\s+PRESENTE\\s+CONTRATO\\s+CORRESPONDE"]
+          "patrones": ["CLAUSULA\\s+SEXTA", "SEXTA\\s*-\\s*VALOR", "VALOR\\s+DEL\\s+PRESENTE\\s+CONTRATO\\s+CORRESPONDE"]
         },
         {
           "orden": 7,
           "nombre": "Cláusula Séptima - Duración",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+SEPTIMA", "PRESENTE\\s+CONTRATO\\s+TENDRA\\s+UNA\\s+DURACION"]
+          "patrones": ["CLAUSULA\\s+SEPTIMA", "SEPTIMA\\s*-\\s*DURACION", "PRESENTE\\s+CONTRATO\\s+TENDRA\\s+UNA\\s+DURACION"]
         },
         {
           "orden": 8,
@@ -316,13 +316,13 @@
           "orden": 10,
           "nombre": "Cláusula Décima - Perfeccionamiento",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMA(?!\\w)", "REQUIERE\\s+PARA\\s+SU\\s+PERFECCIONAMIENTO"]
+          "patrones": ["CLAUSULA\\s+DECIMA(?!\\w)", "DECIMA\\s*-\\s*PERFECCIONAMIENTO", "REQUIERE\\s+PARA\\s+SU\\s+PERFECCIONAMIENTO"]
         },
         {
           "orden": 11,
           "nombre": "Cláusula Undécima - Lugar de ejecución",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+UNDECIMA", "ACTIVIDADES\\s+PREVISTAS\\s+EN\\s+EL\\s+PRESENTE\\s+CONTRATO\\s+SE\\s+DESARROLLARAN"]
+          "patrones": ["CLAUSULA\\s+UNDECIMA", "UNDECIMA\\s*-\\s*LUGAR", "ACTIVIDADES\\s+PREVISTAS\\s+EN\\s+EL\\s+PRESENTE\\s+CONTRATO\\s+SE\\s+DESARROLLARAN"]
         },
         {
           "orden": 12,
@@ -334,37 +334,37 @@
           "orden": 13,
           "nombre": "Cláusula Decimotercera - Multas",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*TERCERA", "DECIMOTERCERA\\s*-\\s*MULTAS", "IMPONER\\s+UNA\\s+MULTA\\s+DE\\s+HASTA"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*TERCERA", "DECIMO\\s*TERCERA\\s*-\\s*MULTAS", "IMPONER\\s+UNA\\s+MULTA\\s+DE\\s+HASTA"]
         },
         {
           "orden": 14,
           "nombre": "Cláusula Decimocuarta - Cesión",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*CUARTA", "NO\\s+PUEDE\\s+CEDER\\s+PARCIAL\\s+NI\\s+TOTALMENTE"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*CUARTA", "DECIMO\\s*CUARTA\\s*-\\s*CESION", "NO\\s+PUEDE\\s+CEDER\\s+PARCIAL\\s+NI\\s+TOTALMENTE"]
         },
         {
           "orden": 15,
           "nombre": "Cláusula Decimoquinta - Indemnidad",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*QUINTA", "OBLIGA\\s+A\\s+INDEMNIZAR\\s+A\\s+LA\\s+ENTIDAD"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*QUINTA", "DECIMO\\s*QUINTA\\s*-\\s*INDEMNIDAD", "OBLIGA\\s+A\\s+INDEMNIZAR\\s+A\\s+LA\\s+ENTIDAD"]
         },
         {
           "orden": 16,
           "nombre": "Cláusula Decimosexta - Fuerza mayor",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEXTA", "QUEDAN\\s+EXONERADAS\\s+DE\\s+RESPONSABILIDAD"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEXTA", "DECIMO\\s*SEXTA\\s*-\\s*FUERZA", "QUEDAN\\s+EXONERADAS\\s+DE\\s+RESPONSABILIDAD"]
         },
         {
           "orden": 17,
           "nombre": "Cláusula Decimoséptima - Controversias",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEPTIMA", "CONTROVERSIAS\\s+O\\s+DIFERENCIAS\\s+QUE\\s+SURJAN"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*SEPTIMA", "DECIMO\\s*SEPTIMA\\s*-\\s*CONTROVERSIAS", "CONTROVERSIAS\\s+O\\s+DIFERENCIAS\\s+QUE\\s+SURJAN"]
         },
         {
           "orden": 18,
           "nombre": "Cláusula Decimoctava - Notificaciones",
           "obligatoria": true,
-          "patrones": ["CLAUSULA\\s+DECIMO\\s*CTAVA", "CLAUSULA\\s+DECIMO\\s*OCTAVA", "PECIMOCTAVA", "AVISOS\\s+SOLICITUDES\\s+COMUNICACIONES"]
+          "patrones": ["CLAUSULA\\s+DECIMO\\s*CTAVA", "CLAUSULA\\s+DECIMO\\s*OCTAVA", "DECIMO\\s*CTAVA\\s*-\\s*NOTIFICACIONES", "PECIMOCTAVA", "AVISOS\\s+SOLICITUDES\\s+COMUNICACIONES"]
         }
       ],
       "firmas": [
@@ -663,7 +663,7 @@
           "orden": 1,
           "nombre": "Contenido Comprobante de Egreso",
           "obligatoria": true,
-          "patrones": ["COMPROBANTE\\s+DE\\s+EGRESO"]
+          "patrones": ["COMPROBANTE\\s+DE\\s+EGRESO", "IMPUTACION\\s+PRESUPUESTAL", "TOTAL\\s+FACTURA", "NETO\\s+A\\s+PAGAR"]
         }
       ],
       "firmas": [

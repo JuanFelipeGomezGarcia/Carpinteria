@@ -3,10 +3,12 @@ soporte de fotos sueltas, detección estricta de páginas 100% en blanco y corre
 
 from __future__ import annotations
 
-import asyncio
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -98,6 +100,8 @@ def normalize_text(text: str) -> str:
     text = re.sub(r"(?<=[A-Z])6(?=[A-Z])", "O", text)
     text = re.sub(r"(?<=[A-Z])0(?=[A-Z])", "O", text)
     text = re.sub(r"(?<=[A-Z])1(?=[A-Z])", "I", text)
+    text = re.sub(r"(?<=[A-Z])4(?=[A-Z])", "A", text)
+    text = re.sub(r"(?<=[A-Z])3(?=[A-Z])", "E", text)
     text = re.sub(r"[^\w\s°º\.\-/]", " ", text)
     text = re.sub(r"[ \t]+", " ", text)
     return text.strip()
@@ -109,100 +113,111 @@ def compact_normalize(text: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", norm)
 
 
-def _get_win_ocr_engine() -> Any | None:
+def _ejecutar_lote_winocr_subproceso(
+    tareas_ocr: list[tuple[Path, int, int, np.ndarray, bool]],
+    dpi: int,
+    progress_callback: Callable[[int, int, str], None] | None,
+    completadas_base: int,
+    total_pages: int,
+) -> dict[int, PageInfo] | None:
     """
-    Inicializa Windows.Media.Ocr en español (nativo de Windows 10/11, ~0.4-0.7s/pág.).
-    Devuelve None si no está disponible para caer automáticamente en RapidOCR.
+    Ejecuta Windows.Media.Ocr en un subproceso limpio (`core.winocr_worker`) para
+    mantener 100% aislados los objetos COM de WinRT y evitar crashes en Streamlit.
+    Retorna None si Windows OCR no está disponible (cae en RapidOCR automáticamente).
     """
     global _WIN_OCR_AVAILABLE
-    if sys.platform != "win32":
-        return None
-    if _WIN_OCR_AVAILABLE is False:
+    if sys.platform != "win32" or _WIN_OCR_AVAILABLE is False:
         return None
 
-    eng = getattr(_THREAD_LOCAL, "win_ocr", None)
-    if eng is not None:
-        return eng
+    if progress_callback:
+        progress_callback(
+            completadas_base,
+            total_pages,
+            f"Ejecutando Windows OCR en {len(tareas_ocr)} página(s) escaneada(s)...",
+        )
 
+    project_root = Path(__file__).resolve().parent.parent
     try:
-        from winrt.windows.globalization import Language
-        from winrt.windows.media.ocr import OcrEngine
+        with tempfile.TemporaryDirectory(prefix="winocr_") as tmp:
+            tmp_dir = Path(tmp)
+            manifest: list[dict[str, Any]] = []
+            for _, _, g_idx, img_bgr, _ in tareas_ocr:
+                img_file = tmp_dir / f"p_{g_idx:04d}.png"
+                ok, buf = cv2.imencode(".png", img_bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
+                if ok:
+                    img_file.write_bytes(buf.tobytes())
+                    manifest.append({"id": g_idx, "path": str(img_file)})
 
-        # Preferir cualquier variante de español instalada (es-CO, es-MX, es-ES, es-419, ...)
-        chosen = None
-        for lang in OcrEngine.available_recognizer_languages:
-            if lang.language_tag.lower().startswith("es"):
-                chosen = OcrEngine.try_create_from_language(Language(lang.language_tag))
-                if chosen is not None:
-                    break
-        if chosen is None:
-            chosen = OcrEngine.try_create_from_user_profile_languages()
+            manifest_path = tmp_dir / "manifest.json"
+            out_path = tmp_dir / "results.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-        if chosen is not None:
-            _THREAD_LOCAL.win_ocr = chosen
-            with _WIN_OCR_LOCK:
-                _WIN_OCR_AVAILABLE = True
-            return chosen
+            proc = subprocess.run(
+                [sys.executable, "-m", "core.winocr_worker", str(manifest_path), str(out_path)],
+                cwd=str(project_root),
+                capture_output=True,
+                text=True,
+                timeout=max(120, len(tareas_ocr) * 12),
+            )
+            if proc.returncode != 0 or not out_path.exists():
+                if proc.returncode == 2:
+                    with _WIN_OCR_LOCK:
+                        _WIN_OCR_AVAILABLE = False
+                return None
+
+            raw_results = json.loads(out_path.read_text(encoding="utf-8"))
     except Exception:
-        pass
+        return None
 
     with _WIN_OCR_LOCK:
-        _WIN_OCR_AVAILABLE = False
-    return None
+        _WIN_OCR_AVAILABLE = True
 
+    out_pages: dict[int, PageInfo] = {}
+    completadas = completadas_base
+    for ruta_p, p_idx, g_idx, img_bgr, is_img in tareas_ocr:
+        entry = raw_results.get(str(g_idx), {"rot": 0, "boxes": []})
+        rot_cw = int(entry.get("rot", 0))
+        img_upright = _rotate_image_cw(img_bgr, rot_cw)
+        boxes = [
+            TextBox(
+                text=str(b[0]),
+                x0=float(b[1]),
+                y0=float(b[2]),
+                x1=float(b[3]),
+                y1=float(b[4]),
+                confidence=float(b[5]),
+            )
+            for b in entry.get("boxes", [])
+        ]
+        avg_conf = (sum(b.confidence for b in boxes) / len(boxes)) if boxes else 0.0
+        h, w = img_upright.shape[:2]
+        full_text, header_text, title_text = _boxes_to_text_zones(boxes, h)
+        out_pages[g_idx] = PageInfo(
+            source_pdf=ruta_p,
+            source_page_index=p_idx,
+            global_index=g_idx,
+            width=w,
+            height=h,
+            dpi=dpi,
+            rotation_applied=rot_cw,
+            source_type="escaneado_winocr",
+            full_text=full_text,
+            header_text=header_text,
+            title_text=title_text,
+            source_is_image=is_img,
+            boxes=boxes,
+            image_bgr=img_upright,
+            ocr_avg_confidence=avg_conf,
+        )
+        completadas += 1
+        if progress_callback:
+            progress_callback(
+                completadas,
+                total_pages,
+                f"OCR completado: {ruta_p.name} (pág. {p_idx + 1}) [{completadas}/{total_pages}]",
+            )
 
-def _run_win_ocr_sync(img_bgr: np.ndarray) -> tuple[list[TextBox], float] | None:
-    """Ejecuta Windows.Media.Ocr sobre una imagen BGR y retorna cajas por palabra."""
-    eng = _get_win_ocr_engine()
-    if eng is None:
-        return None
-
-    ok, buf = cv2.imencode(".png", img_bgr)
-    if not ok:
-        return None
-    png_bytes = buf.tobytes()
-
-    async def _recognize() -> list[TextBox]:
-        from winrt.windows.graphics.imaging import BitmapDecoder
-        from winrt.windows.storage.streams import DataWriter, InMemoryRandomAccessStream
-
-        stream = InMemoryRandomAccessStream()
-        writer = DataWriter(stream)
-        writer.write_bytes(png_bytes)
-        await writer.store_async()
-        stream.seek(0)
-        decoder = await BitmapDecoder.create_async(stream)
-        bitmap = await decoder.get_software_bitmap_async()
-        result = await eng.recognize_async(bitmap)
-
-        out_boxes: list[TextBox] = []
-        for line in result.lines:
-            for word in line.words:
-                txt = str(word.text).strip()
-                if not txt:
-                    continue
-                r = word.bounding_rect
-                out_boxes.append(
-                    TextBox(
-                        text=txt,
-                        x0=float(r.x),
-                        y0=float(r.y),
-                        x1=float(r.x + r.width),
-                        y1=float(r.y + r.height),
-                        confidence=0.95,
-                    )
-                )
-        return out_boxes
-
-    try:
-        loop = getattr(_THREAD_LOCAL, "event_loop", None)
-        if loop is None or loop.is_closed():
-            loop = asyncio.new_event_loop()
-            _THREAD_LOCAL.event_loop = loop
-        boxes = loop.run_until_complete(_recognize())
-        return boxes, (0.95 if boxes else 0.0)
-    except Exception:
-        return None
+    return out_pages
 
 
 def get_rapidocr_engine() -> Any:
@@ -249,16 +264,13 @@ def _run_rapidocr(img_bgr: np.ndarray) -> tuple[list[TextBox], float]:
     return boxes, avg_conf
 
 
-def _run_ocr_best(img_bgr: np.ndarray, rapid_max_height: int = 1350) -> tuple[list[TextBox], float, str]:
-    """
-    Usa Windows OCR nativo en español como motor principal (rápido y preciso)
-    y cae automáticamente en RapidOCR si Windows OCR no está disponible.
-    Retorna (boxes, avg_conf, engine_label).
-    """
-    win_res = _run_win_ocr_sync(img_bgr)
-    if win_res is not None:
-        boxes_w, conf_w = win_res
-        return boxes_w, conf_w, "escaneado_winocr"
+def _run_ocr_best(
+    img_bgr: np.ndarray,
+    rapid_max_height: int = 1350,
+    win_engine: Any | None = None,
+) -> tuple[list[TextBox], float, str]:
+    """Ejecuta RapidOCR como motor de respaldo universal cuando no se usa el subproceso Windows OCR."""
+    _ = win_engine
 
     h, w = img_bgr.shape[:2]
     if h > rapid_max_height:
@@ -432,6 +444,7 @@ def _score_orientation_strip(boxes: list[TextBox], img_h: int, avg_conf: float) 
 
 def _detect_upright_and_ocr(
     img_bgr: np.ndarray,
+    win_engine: Any | None = None,
 ) -> tuple[np.ndarray, int, list[TextBox], float, str]:
     """
     Detecta si la página está girada (0°, 90°, 180°, 270°) y devuelve
@@ -442,7 +455,7 @@ def _detect_upright_and_ocr(
     if w > h:
         candidatos = (90, 270)
     else:
-        boxes_0, conf_0, engine_0 = _run_ocr_best(img_bgr)
+        boxes_0, conf_0, engine_0 = _run_ocr_best(img_bgr, win_engine=win_engine)
         _, header_0, _ = _boxes_to_text_zones(boxes_0, h)
         compact_h0 = compact_normalize(header_0)
         hits_h0 = sum(1 for kw in SUBCADENAS_ESPANOL_CONTRATO if kw in compact_h0)
@@ -464,7 +477,7 @@ def _detect_upright_and_ocr(
                 strip = cv2.resize(
                     strip, (int(strip.shape[1] * scale), int(strip.shape[0] * scale))
                 )
-            b_cand, c_cand, _ = _run_ocr_best(strip)
+            b_cand, c_cand, _ = _run_ocr_best(strip, win_engine=win_engine)
             sc, _ = _score_orientation_strip(b_cand, strip.shape[0], c_cand)
             if rh >= rw:
                 sc += 6.0
@@ -476,7 +489,7 @@ def _detect_upright_and_ocr(
             return img_bgr, 0, boxes_0, conf_0, engine_0
 
         upright = _rotate_image_cw(img_bgr, best_angle)
-        boxes_full, conf_full, engine_full = _run_ocr_best(upright)
+        boxes_full, conf_full, engine_full = _run_ocr_best(upright, win_engine=win_engine)
         return upright, best_angle, boxes_full, conf_full, engine_full
 
     best_angle = 90
@@ -491,14 +504,14 @@ def _detect_upright_and_ocr(
             strip = cv2.resize(
                 strip, (int(strip.shape[1] * scale), int(strip.shape[0] * scale))
             )
-        b_cand, c_cand, _ = _run_ocr_best(strip)
+        b_cand, c_cand, _ = _run_ocr_best(strip, win_engine=win_engine)
         sc, _ = _score_orientation_strip(b_cand, strip.shape[0], c_cand)
         if sc > best_score:
             best_score = sc
             best_angle = angle
 
     upright = _rotate_image_cw(img_bgr, best_angle)
-    boxes_full, conf_full, engine_full = _run_ocr_best(upright)
+    boxes_full, conf_full, engine_full = _run_ocr_best(upright, win_engine=win_engine)
     return upright, best_angle, boxes_full, conf_full, engine_full
 
 
@@ -552,9 +565,12 @@ def _procesar_pagina_escaneada(
     dpi: int,
     img_bgr: np.ndarray,
     is_image: bool,
+    win_engine: Any | None = None,
 ) -> PageInfo:
-    """Worker ejecutable en paralelo para páginas escaneadas o fotos sueltas."""
-    img_upright, rot_cw, boxes, avg_conf, engine_label = _detect_upright_and_ocr(img_bgr)
+    """Procesa una página escaneada o foto suelta (rotación + OCR)."""
+    img_upright, rot_cw, boxes, avg_conf, engine_label = _detect_upright_and_ocr(
+        img_bgr, win_engine=win_engine
+    )
     h, w = img_upright.shape[:2]
     full_text, header_text, title_text = _boxes_to_text_zones(boxes, h)
     return PageInfo(
@@ -659,26 +675,38 @@ def extract_pages_from_files(
         progress_callback(completadas, total_pages, f"Texto nativo leído en {completadas} pág.")
 
     if tareas_ocr:
-        cpus = os.cpu_count() or 4
-        max_workers = max(2, min(4, cpus // 2, len(tareas_ocr)))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(
-                    _procesar_pagina_escaneada, ruta_p, p_idx, g_idx, dpi, img, is_img
-                ): (ruta_p.name, p_idx + 1)
-                for ruta_p, p_idx, g_idx, img, is_img in tareas_ocr
-            }
-            for future in as_completed(futures):
-                nombre_arch, pag_num = futures[future]
-                page_info = future.result()
-                resultados[page_info.global_index] = page_info
-                completadas += 1
-                if progress_callback:
-                    progress_callback(
-                        completadas,
-                        total_pages,
-                        f"OCR completado: {nombre_arch} (pág. {pag_num}) [{completadas}/{total_pages}]",
-                    )
+        # 1. Intentar Windows OCR en un subproceso aislado (100% seguro con Streamlit y ultra rápido)
+        win_resultados = _ejecutar_lote_winocr_subproceso(
+            tareas_ocr=tareas_ocr,
+            dpi=dpi,
+            progress_callback=progress_callback,
+            completadas_base=completadas,
+            total_pages=total_pages,
+        )
+        if win_resultados is not None:
+            resultados.update(win_resultados)
+        else:
+            # 2. Respaldo RapidOCR (ONNX C++ 100% seguro en multihilo)
+            cpus = os.cpu_count() or 4
+            max_workers = max(2, min(4, cpus // 2, len(tareas_ocr)))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {
+                    executor.submit(
+                        _procesar_pagina_escaneada, ruta_p, p_idx, g_idx, dpi, img, is_img, None
+                    ): (ruta_p.name, p_idx + 1)
+                    for ruta_p, p_idx, g_idx, img, is_img in tareas_ocr
+                }
+                for future in as_completed(futures):
+                    nombre_arch, pag_num = futures[future]
+                    page_info = future.result()
+                    resultados[page_info.global_index] = page_info
+                    completadas += 1
+                    if progress_callback:
+                        progress_callback(
+                            completadas,
+                            total_pages,
+                            f"OCR completado: {nombre_arch} (pág. {pag_num}) [{completadas}/{total_pages}]",
+                        )
 
     return [resultados[i] for i in range(total_pages)], paginas_en_blanco
 

@@ -16,6 +16,7 @@ from core.classifier import (
     deduplicar_paginas_documento,
     dividir_instancias_multiples,
     ordenar_paginas_documento,
+    reverificar_secciones_faltantes_con_rapidocr,
 )
 from core.history_manager import registrar_en_historial
 from core.ollama_fallback import (
@@ -270,6 +271,7 @@ def organizar_contrato(
                     llamadas_ollama_firmas += 1
                 firmas_doc.append(sig_res)
 
+        reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
         auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
 
     # Paso 5: Ensamblar los PDFs finales sin pérdida (incluso si algún doc tiene faltantes o le falta firma)
@@ -329,7 +331,7 @@ def organizar_contrato(
             novs.append(f"{len(report.documentos_con_alerta_paginas)} alerta(s) págs")
         if report.alertas_firmas:
             novs.append(f"{len(report.alertas_firmas)} alerta(s) firmas")
-        estado_hist = "✅ Completo" if (ok_ob == tot_ob and not novs) else "⚠️ Con novedades"
+        estado_hist = "Completo" if (ok_ob == tot_ob and not novs) else "Con novedades"
         registrar_en_historial(
             fecha=report.fecha_proceso,
             colegio=validacion_ctx.colegio_esperado or "",

@@ -6,6 +6,7 @@ import base64
 import json
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -21,9 +22,35 @@ from core.pdf_processor import PageInfo, compact_normalize, normalize_text
 from core.signature_checker import SignatureCheckResult
 
 
+HOSTS_OLLAMA_LOCALES = {"localhost", "127.0.0.1", "::1"}
+
+
+def validar_url_ollama_local(url: str) -> tuple[bool, str]:
+    """Valida que la URL de Ollama sea estrictamente local (prevención SSRF / fuga de documentos)."""
+    limpia = (url or "").strip()
+    if not limpia:
+        return False, "La URL de Ollama está vacía."
+    try:
+        parsed = urlparse(limpia)
+    except ValueError:
+        return False, "La URL de Ollama no tiene un formato válido."
+    if parsed.scheme not in ("http", "https"):
+        return False, "La URL de Ollama debe usar esquema http:// o https://."
+    host = (parsed.hostname or "").lower()
+    if host not in HOSTS_OLLAMA_LOCALES:
+        return (
+            False,
+            f"Por seguridad, Ollama solo puede apuntar a este equipo (localhost o 127.0.0.1), no a '{host}'.",
+        )
+    return True, limpia.rstrip("/")
+
+
 def verificar_conexion_ollama(url: str, modelo: str) -> tuple[bool, str, list[str]]:
     """Verifica si Ollama está encendido y si el modelo visual configurado está descargado."""
-    base = url.rstrip("/")
+    es_valida, base_o_err = validar_url_ollama_local(url)
+    if not es_valida:
+        return False, base_o_err, []
+    base = base_o_err
     try:
         resp = requests.get(f"{base}/api/tags", timeout=4)
         resp.raise_for_status()
@@ -98,8 +125,11 @@ def _llamar_ollama_vision(
     json_schema: dict[str, Any] | str = "json",
     timeout: int = 180,
 ) -> dict[str, Any] | None:
-    """Realiza una llamada puntual a /api/chat de Ollama con esquema JSON estricto."""
-    endpoint = f"{url.rstrip('/')}/api/chat"
+    """Realiza una llamada puntual a /api/chat de Ollama local con esquema JSON estricto."""
+    es_valida, base = validar_url_ollama_local(url)
+    if not es_valida:
+        return None
+    endpoint = f"{base}/api/chat"
     payload: dict[str, Any] = {
         "model": modelo,
         "stream": False,

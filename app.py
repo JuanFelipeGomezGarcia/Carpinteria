@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import subprocess
 from pathlib import Path
@@ -10,10 +11,11 @@ import streamlit as st
 
 from core.config_manager import load_catalog, load_config, save_config
 from core.history_manager import cargar_historial, limpiar_historial
-from core.ollama_fallback import verificar_conexion_ollama
+from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
 from core.pipeline import organizar_contrato
 from core.scanner import (
     es_archivo_imagen,
+    es_ruta_dentro_de,
     limpiar_originales_antiguos,
     listar_archivos_entrada_en_carpeta,
     listar_archivos_no_soportados,
@@ -26,128 +28,601 @@ from core.validator import ContractReport, formatear_cop
 
 st.set_page_config(
     page_title="Organizador de Contratos Escolares",
-    page_icon="📂",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
+ERP_CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
 
-def _abrir_carpeta_en_explorador(ruta: Path) -> None:
+:root {
+    --erp-bg: #FFFFFF;
+    --erp-surface: #F8FAFC;
+    --erp-surface-hover: #F1F5F9;
+    --erp-border: #E2E8F0;
+    --erp-border-strong: #CBD5E1;
+    --erp-text: #0F172A;
+    --erp-muted: #475569;
+    --erp-accent: #1E3A5F;
+    --erp-accent-hover: #162C49;
+    --erp-ok-fg: #166534;
+    --erp-ok-bg: #DCFCE7;
+    --erp-ok-bd: #BBF7D0;
+    --erp-warn-fg: #92400E;
+    --erp-warn-bg: #FEF3C7;
+    --erp-warn-bd: #FDE68A;
+    --erp-err-fg: #991B1B;
+    --erp-err-bg: #FEE2E2;
+    --erp-err-bd: #FECACA;
+    --erp-radius: 4px;
+}
+
+html, body, [class*="css"], .stApp, button, input, select, textarea {
+    font-family: 'Poppins', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: var(--erp-text);
+}
+
+.block-container {
+    padding-top: 1.4rem;
+    padding-bottom: 2.2rem;
+    max-width: 1320px;
+}
+
+h1, h2, h3, h4 {
+    color: var(--erp-text);
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+}
+
+/* Foco visible accesible */
+button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--erp-accent) !important;
+    outline-offset: 2px !important;
+}
+
+/* Controles planos y sobrios (radio <= 4px, sin sombras pesadas) */
+.stButton > button {
+    border-radius: var(--erp-radius) !important;
+    font-weight: 500 !important;
+    font-size: 0.875rem !important;
+    padding: 0.42rem 0.9rem !important;
+    border: 1px solid var(--erp-border-strong) !important;
+    box-shadow: none !important;
+    transition: background-color 120ms ease, border-color 120ms ease !important;
+}
+
+.stButton > button[kind="primary"] {
+    background-color: var(--erp-accent) !important;
+    border-color: var(--erp-accent) !important;
+    color: #FFFFFF !important;
+}
+
+.stButton > button[kind="primary"]:hover {
+    background-color: var(--erp-accent-hover) !important;
+    border-color: var(--erp-accent-hover) !important;
+}
+
+.stButton > button[kind="secondary"]:hover {
+    background-color: var(--erp-surface-hover) !important;
+    border-color: #94A3B8 !important;
+}
+
+div[data-baseweb="select"] > div,
+div[data-baseweb="input"] > div {
+    border-radius: var(--erp-radius) !important;
+    border-color: var(--erp-border-strong) !important;
+    box-shadow: none !important;
+}
+
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    border-radius: var(--erp-radius) !important;
+    border-color: var(--erp-border) !important;
+    background-color: var(--erp-bg);
+}
+
+/* Encabezado principal sobrio */
+.erp-page-header {
+    border-bottom: 1px solid var(--erp-border);
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+}
+
+.erp-page-title {
+    font-size: 1.35rem;
+    font-weight: 600;
+    color: var(--erp-text);
+    margin: 0 0 2px 0;
+    line-height: 1.25;
+}
+
+.erp-page-subtitle {
+    font-size: 0.85rem;
+    color: var(--erp-muted);
+    margin: 0;
+}
+
+.erp-section-title {
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--erp-text);
+    margin: 16px 0 8px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--erp-border);
+}
+
+/* Tira compacta de KPIs */
+.erp-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    border: 1px solid var(--erp-border);
+    border-radius: var(--erp-radius);
+    background: var(--erp-bg);
+    overflow: hidden;
+    margin: 8px 0 12px 0;
+}
+
+.erp-kpi-cell {
+    padding: 9px 12px;
+    border-right: 1px solid var(--erp-border);
+    min-width: 0;
+}
+
+.erp-kpi-cell:last-child {
+    border-right: none;
+}
+
+.erp-kpi-label {
+    font-size: 0.74rem;
+    color: var(--erp-muted);
+    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.erp-kpi-value {
+    font-size: 1.15rem;
+    font-weight: 600;
+    color: var(--erp-text);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+}
+
+.erp-kpi-value.val-ok { color: var(--erp-ok-fg); }
+.erp-kpi-value.val-warn { color: var(--erp-warn-fg); }
+.erp-kpi-value.val-err { color: var(--erp-err-fg); }
+
+/* Badges semánticos apagados */
+.erp-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    border: 1px solid transparent;
+}
+
+.erp-badge.ok {
+    color: var(--erp-ok-fg);
+    background: var(--erp-ok-bg);
+    border-color: var(--erp-ok-bd);
+}
+
+.erp-badge.warn {
+    color: var(--erp-warn-fg);
+    background: var(--erp-warn-bg);
+    border-color: var(--erp-warn-bd);
+}
+
+.erp-badge.err {
+    color: var(--erp-err-fg);
+    background: var(--erp-err-bg);
+    border-color: var(--erp-err-bd);
+}
+
+.erp-badge.muted {
+    color: var(--erp-muted);
+    background: #F1F5F9;
+    border-color: var(--erp-border);
+}
+
+/* Alertas planas con borde izquierdo */
+.erp-alert {
+    padding: 8px 12px;
+    margin: 6px 0;
+    border-radius: var(--erp-radius);
+    border: 1px solid var(--erp-border);
+    border-left-width: 3px;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    background: var(--erp-surface);
+    color: var(--erp-text);
+}
+
+.erp-alert.ok {
+    background: #F0FDF4;
+    border-color: var(--erp-ok-bd);
+    border-left-color: var(--erp-ok-fg);
+}
+
+.erp-alert.warn {
+    background: #FFFBEB;
+    border-color: var(--erp-warn-bd);
+    border-left-color: var(--erp-warn-fg);
+}
+
+.erp-alert.err {
+    background: #FEF2F2;
+    border-color: var(--erp-err-bd);
+    border-left-color: var(--erp-err-fg);
+}
+
+.erp-alert.info {
+    background: #F8FAFC;
+    border-color: var(--erp-border-strong);
+    border-left-color: var(--erp-accent);
+}
+
+.erp-alert strong {
+    font-weight: 600;
+}
+
+/* Panel de cuadre financiero */
+.erp-fin-card {
+    border: 1px solid var(--erp-border);
+    border-radius: var(--erp-radius);
+    background: var(--erp-bg);
+    margin: 10px 0 14px 0;
+    overflow: hidden;
+}
+
+.erp-fin-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--erp-surface);
+    border-bottom: 1px solid var(--erp-border);
+    font-size: 0.84rem;
+    font-weight: 600;
+}
+
+.erp-fin-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.erp-fin-cell {
+    padding: 8px 12px;
+    border-right: 1px solid var(--erp-border);
+    text-align: right;
+}
+
+.erp-fin-cell:last-child {
+    border-right: none;
+}
+
+.erp-fin-label {
+    font-size: 0.74rem;
+    color: var(--erp-muted);
+    margin-bottom: 2px;
+}
+
+.erp-fin-amount {
+    font-size: 0.98rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--erp-text);
+}
+
+.erp-fin-foot {
+    padding: 7px 12px;
+    border-top: 1px solid var(--erp-border);
+    background: var(--erp-surface);
+    font-size: 0.78rem;
+    color: var(--erp-muted);
+    line-height: 1.45;
+}
+
+/* Tablas densas ERP (sin recorte horizontal en textos largos) */
+.erp-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--erp-border);
+    border-radius: var(--erp-radius);
+    background: var(--erp-bg);
+    margin: 6px 0 12px 0;
+}
+
+table.erp-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0 !important;
+    font-size: 0.82rem;
+    line-height: 1.4;
+}
+
+table.erp-table thead th {
+    background: var(--erp-surface);
+    color: #334155;
+    font-weight: 600;
+    font-size: 0.76rem;
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--erp-border-strong);
+    white-space: nowrap;
+}
+
+table.erp-table tbody td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--erp-border);
+    vertical-align: top;
+    color: var(--erp-text);
+}
+
+table.erp-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+table.erp-table tbody tr:hover td {
+    background: var(--erp-surface);
+}
+
+table.erp-table thead th.num,
+table.erp-table tbody td.num {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+table.erp-table td.wrap-cell {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 220px;
+}
+
+table.erp-table td.nowrap-cell {
+    white-space: nowrap;
+}
+
+.erp-sig-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.erp-sig-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 0.73rem;
+    font-weight: 500;
+    border: 1px solid var(--erp-border);
+    background: var(--erp-surface);
+    white-space: nowrap;
+}
+
+.erp-sig-tag.ok {
+    color: var(--erp-ok-fg);
+    background: #F0FDF4;
+    border-color: var(--erp-ok-bd);
+}
+
+.erp-sig-tag.err {
+    color: var(--erp-err-fg);
+    background: #FEF2F2;
+    border-color: var(--erp-err-bd);
+}
+
+.erp-sig-tag.warn {
+    color: var(--erp-warn-fg);
+    background: #FFFBEB;
+    border-color: var(--erp-warn-bd);
+}
+
+.erp-meta-bar {
+    font-size: 0.79rem;
+    color: var(--erp-muted);
+    padding: 6px 10px;
+    border: 1px solid var(--erp-border);
+    border-radius: var(--erp-radius);
+    background: var(--erp-surface);
+    margin-bottom: 10px;
+}
+
+.erp-queue-row {
+    font-size: 0.85rem;
+    padding: 4px 0;
+}
+
+.erp-mono {
+    font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+    }
+}
+</style>
+"""
+
+
+def _esc(texto: object) -> str:
+    return html.escape(str(texto if texto is not None else ""), quote=True)
+
+
+def _badge_html(texto: str, nivel: str = "muted") -> str:
+    return f'<span class="erp-badge {nivel}">{_esc(texto)}</span>'
+
+
+def _alert_html(titulo: str, cuerpo: str, nivel: str = "info") -> str:
+    prefijo = f"<strong>{_esc(titulo)}:</strong> " if titulo else ""
+    return f'<div class="erp-alert {nivel}" role="status">{prefijo}{_esc(cuerpo)}</div>'
+
+
+def _kpi_strip_html(items: list[tuple[str, str, str]]) -> str:
+    """Renderiza una tira compacta de métricas: [(etiqueta, valor, clase_color)]."""
+    celdas = []
+    for etiqueta, valor, clase in items:
+        cls_attr = f"erp-kpi-value {clase}".strip()
+        celdas.append(
+            f'<div class="erp-kpi-cell">'
+            f'<div class="erp-kpi-label">{_esc(etiqueta)}</div>'
+            f'<div class="{cls_attr}">{_esc(valor)}</div>'
+            f"</div>"
+        )
+    return f'<div class="erp-kpi-grid">{"".join(celdas)}</div>'
+
+
+def _limpiar_estado_legado(estado: str) -> tuple[str, str]:
+    """Normaliza estados guardados previamente en historial.json (con o sin emojis)."""
+    limpio = (estado or "").strip()
+    for pref in ("✅", "⚠️", "🔒", "❌"):
+        limpio = limpio.replace(pref, "").strip()
+    low = limpio.lower()
+    if "completo" in low or "todo ok" in low:
+        return "Completo", "ok"
+    if "error" in low or "contraseña" in low:
+        return limpio or "Error", "err"
+    return limpio or "Con novedades", "warn"
+
+
+def _abrir_carpeta_en_explorador(ruta: Path, ruta_raiz: Path) -> None:
+    if not es_ruta_dentro_de(ruta, ruta_raiz) or not ruta.exists() or not ruta.is_dir():
+        st.error("La carpeta solicitada no es válida o está fuera de la ruta configurada.")
+        return
     try:
         if os.name == "nt":
-            os.startfile(str(ruta))  # type: ignore[attr-defined]
-    except Exception as exc:
-        st.warning(f"No se pudo abrir la carpeta automáticamente: {exc}")
+            os.startfile(str(ruta.resolve()))  # type: ignore[attr-defined]
+    except Exception:
+        st.warning("No se pudo abrir el Explorador de Windows automáticamente.")
 
 
-def _mostrar_reporte(report: ContractReport) -> None:
-    st.divider()
-    st.subheader(f"📋 Resumen de revisión — {Path(report.carpeta_contrato).name}")
-
-    if report.errores:
-        for err in report.errores:
-            st.error(f"🔒 {err}")
+def _render_cuadre_financiero(report: ContractReport) -> None:
+    vf = report.validacion_financiera
+    if vf.estado == "SIN_EGRESOS" and vf.valor_contrato is None:
         return
 
-    # 0. Warnings de colegio, vigencia, número de contrato y avisos generales (nunca bloquean)
-    vc = report.validacion_contexto
-    if vc.warning_colegio:
-        st.warning(f"🏫 **Advertencia de colegio:** {vc.warning_colegio}")
-    if vc.warning_vigencia:
-        st.warning(f"📅 **Advertencia de vigencia:** {vc.warning_vigencia}")
-    if vc.warning_contrato:
-        st.warning(f"🔢 **Advertencia de número de contrato:** {vc.warning_contrato}")
-    for adv in report.advertencias_generales:
-        st.warning(f"⚠️ **Aviso:** {adv}")
+    mapa_estado = {
+        "CUADRA": ("Cuadra exacto", "ok"),
+        "CUADRA_CON_LIBERACION": ("Cuadra con liberación", "ok"),
+        "NO_CUADRA": ("Descuadre detectado", "err"),
+        "NO_VERIFICABLE": ("No verificable por OCR", "warn"),
+        "SIN_EGRESOS": ("Sin egresos", "muted"),
+    }
+    etiqueta_est, nivel_est = mapa_estado.get(vf.estado, ("Sin datos", "muted"))
 
-    total_ob = len(report.documentos_obligatorios)
-    completos_ob = len(report.documentos_ok)
-    faltantes = len(report.documentos_faltantes)
-    alertas_pags = len(report.documentos_con_alerta_paginas)
-    alertas_firmas = len(report.alertas_firmas)
-    total_ollama = report.llamadas_ollama_clasificacion + report.llamadas_ollama_firmas
-
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Obligatorios OK", f"{completos_ob}/{total_ob}")
-    c2.metric("Docs faltantes", faltantes)
-    c3.metric("Alertas páginas", alertas_pags)
-    c4.metric("Alertas firmas", alertas_firmas)
-    c5.metric("Enderezadas", report.paginas_rotadas_total)
-    c6.metric("Tiempo", f"{report.duracion_segundos:.1f}s")
-
-    if faltantes == 0 and alertas_pags == 0 and alertas_firmas == 0:
-        st.success(
-            "¡Excelente! Todos los documentos obligatorios (y opcionales incluidos) cumplen con todo: completos, ordenados, todas sus hojas y todas sus firmas."
-        )
-    else:
-        st.info(
-            f"Todos los documentos encontrados se organizaron y renombraron respetando su numeración. "
-            f"Revisa abajo las novedades: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas."
-        )
-
-    # 1. Cuadre financiero (Suma de Egresos vs Valor del Contrato)
-    vf = report.validacion_financiera
-    if vf.estado == "CUADRA":
-        st.success(f"💰 **Cuadre financiero:** {vf.mensaje}")
-    elif vf.estado == "CUADRA_CON_LIBERACION":
-        st.success(f"💰 **Cuadre financiero (con liberación de saldos):** {vf.mensaje}")
+    val_cto = formatear_cop(vf.valor_contrato) if vf.valor_contrato is not None else "—"
+    val_egr = formatear_cop(vf.suma_egresos) if vf.egresos_detalle else "—"
+    val_lib = formatear_cop(vf.saldo_liberado) if vf.saldo_liberado is not None else "—"
+    if vf.estado in ("CUADRA", "CUADRA_CON_LIBERACION"):
+        val_diff = "$ 0,00"
+        cls_diff = "val-ok"
     elif vf.estado == "NO_CUADRA":
-        st.error(f"💰 **Descuadre financiero:** {vf.mensaje}")
-    elif vf.estado == "NO_VERIFICABLE" and vf.egresos_detalle:
-        st.warning(f"💰 **Cuadre financiero:** {vf.mensaje}")
+        val_diff = formatear_cop(vf.diferencia)
+        cls_diff = "val-err"
+    else:
+        val_diff = "—"
+        cls_diff = ""
 
+    fuente_txt = f" ({vf.fuente_valor_contrato})" if vf.fuente_valor_contrato else ""
+    detalle_partes: list[str] = []
     if vf.egresos_detalle:
-        partes_eg = [
-            f"`{e['archivo']}`: {formatear_cop(e['valor_bruto']) if e['valor_bruto'] is not None else 'N/D'}"
-            for e in vf.egresos_detalle
-        ]
-        resumen_fin = " · ".join(partes_eg)
-        if vf.valor_contrato is not None:
-            resumen_fin += f" | **Contrato ({vf.fuente_valor_contrato}):** {formatear_cop(vf.valor_contrato)}"
-        if vf.saldo_liberado is not None:
-            resumen_fin += f" | **Saldo liberado (#14):** {formatear_cop(vf.saldo_liberado)}"
-        st.caption(resumen_fin)
+        for e in vf.egresos_detalle:
+            monto = formatear_cop(e["valor_bruto"]) if e["valor_bruto"] is not None else "N/D"
+            detalle_partes.append(f"{e['archivo']}: {monto}")
+    pie_txt = vf.mensaje
+    if detalle_partes:
+        pie_txt = f"{vf.mensaje} — Detalle: {' | '.join(detalle_partes)}"
+    pie_txt = pie_txt.replace("$ ", "$\u00a0")
+    val_cto = val_cto.replace("$ ", "$\u00a0")
+    val_egr = val_egr.replace("$ ", "$\u00a0")
+    val_lib = val_lib.replace("$ ", "$\u00a0")
+    val_diff = val_diff.replace("$ ", "$\u00a0")
 
-    # 2. Checklist principal (13 obligatorios + #14 opcional)
-    st.markdown("### ✅ Checklist de documentos (1–13 obligatorios · #14 opcional)")
-    filas = []
+    bloque = (
+        '<div class="erp-fin-card">'
+        '<div class="erp-fin-header">'
+        f'<span>Cuadre financiero (Egresos vs. Contrato{_esc(fuente_txt)})</span>'
+        f'{_badge_html(etiqueta_est, nivel_est)}'
+        "</div>"
+        '<div class="erp-fin-grid">'
+        '<div class="erp-fin-cell">'
+        '<div class="erp-fin-label">Valor del contrato</div>'
+        f'<div class="erp-fin-amount">{_esc(val_cto)}</div>'
+        "</div>"
+        '<div class="erp-fin-cell">'
+        f'<div class="erp-fin-label">Suma egresos ({len(vf.egresos_detalle)})</div>'
+        f'<div class="erp-fin-amount">{_esc(val_egr)}</div>'
+        "</div>"
+        '<div class="erp-fin-cell">'
+        '<div class="erp-fin-label">Saldo liberado (#14)</div>'
+        f'<div class="erp-fin-amount">{_esc(val_lib)}</div>'
+        "</div>"
+        '<div class="erp-fin-cell">'
+        '<div class="erp-fin-label">Diferencia</div>'
+        f'<div class="erp-fin-amount {cls_diff}">{_esc(val_diff)}</div>'
+        "</div>"
+        "</div>"
+        f'<div class="erp-fin-foot">{_esc(pie_txt)}</div>'
+        "</div>"
+    )
+    st.markdown(bloque, unsafe_allow_html=True)
+
+
+def _render_tabla_checklist(report: ContractReport) -> None:
+    st.markdown(
+        '<div class="erp-section-title">Checklist de documentos (1–13 obligatorios, #14 opcional)</div>',
+        unsafe_allow_html=True,
+    )
+
+    filas_html: list[str] = []
     for d in report.documentos_auditoria:
-        archivos_col = (
-            ", ".join(d.archivos_generados) if d.archivos_generados else d.nombre_archivo
-        )
+        archivos_col = ", ".join(d.archivos_generados) if d.archivos_generados else d.nombre_archivo
 
         if not d.encontrado and not d.obligatorio:
-            check = "➖"
-            hojas_txt = "Opcional"
-            firmas_txt = "—"
-            obs = "Opcional (no vino en este contrato)"
+            estado_badge = _badge_html("Opcional", "muted")
+            hojas_txt = "—"
+            firmas_html = '<span style="color:#64748B;">—</span>'
+            obs = "No incluido en este contrato"
         elif not d.encontrado:
-            check = "❌"
-            hojas_txt = "❌ Faltante"
-            firmas_txt = "—"
-            obs = "No se encontró (se respeta el número)"
+            estado_badge = _badge_html("Faltante", "err")
+            hojas_txt = "0"
+            firmas_html = '<span style="color:#64748B;">—</span>'
+            obs = "No se encontró el archivo (se respeta la numeración)"
         else:
-            check = "✅" if d.cumple_todo else "❌"
-            hojas_txt = (
-                f"✅ {d.paginas_encontradas} pág."
-                if not d.alerta_paginas and not d.secciones_faltantes
-                else f"⚠️ {d.paginas_encontradas} pág. (revisar)"
-            )
-            if d.firmas:
-                if d.instancias_cantidad > 1:
-                    firmas_txt = ", ".join(
-                        f"{f.doc_archivo.removesuffix('.pdf')} [{f.rol}]: "
-                        f"{'✅' if f.estado == 'FIRMADO' else ('❌' if f.estado == 'SIN_FIRMA' else '🟡')}"
-                        for f in d.firmas
-                    )
-                else:
-                    firmas_txt = ", ".join(
-                        f"{f.rol}: {'✅' if f.estado == 'FIRMADO' else ('❌' if f.estado == 'SIN_FIRMA' else '🟡')}"
-                        for f in d.firmas
-                    )
+            if d.cumple_todo:
+                estado_badge = _badge_html("Cumple", "ok")
+            elif any(f.estado == "SIN_FIRMA" for f in d.firmas):
+                estado_badge = _badge_html("Sin firma", "err")
             else:
-                firmas_txt = "No requiere"
+                estado_badge = _badge_html("Revisar", "warn")
 
-            partes_obs = []
+            hojas_txt = str(d.paginas_encontradas)
+            if d.alerta_paginas or d.secciones_faltantes:
+                hojas_txt = f"{d.paginas_encontradas} (revisar)"
+
+            if d.firmas:
+                tags: list[str] = []
+                for f in d.firmas:
+                    pref = f"{f.doc_archivo.removesuffix('.pdf')} · " if d.instancias_cantidad > 1 else ""
+                    if f.estado == "FIRMADO":
+                        tags.append(f'<span class="erp-sig-tag ok">{_esc(pref + f.rol)}: OK</span>')
+                    elif f.estado == "SIN_FIRMA":
+                        tags.append(f'<span class="erp-sig-tag err">{_esc(pref + f.rol)}: Falta</span>')
+                    else:
+                        tags.append(f'<span class="erp-sig-tag warn">{_esc(pref + f.rol)}: Dudosa</span>')
+                firmas_html = f'<div class="erp-sig-list">{"".join(tags)}</div>'
+            else:
+                firmas_html = '<span style="color:#64748B;">No requiere</span>'
+
+            partes_obs: list[str] = []
             if not d.obligatorio:
                 partes_obs.append("Opcional incluido")
             if d.paginas_rotadas:
@@ -155,69 +630,172 @@ def _mostrar_reporte(report: ContractReport) -> None:
             if d.alerta_paginas:
                 partes_obs.append(d.alerta_paginas)
             if d.secciones_faltantes:
-                partes_obs.append("Faltan: " + ", ".join(d.secciones_faltantes[:4]))
-            obs = " | ".join(partes_obs) if partes_obs else "Cumple todo"
+                partes_obs.append("No detectado: " + ", ".join(d.secciones_faltantes[:4]))
+            obs = " | ".join(partes_obs) if partes_obs else "Completo y verificado"
 
-        filas.append(
-            {
-                "Check": check,
-                "#": d.numero,
-                "Documento(s)": archivos_col,
-                "Hojas": hojas_txt,
-                "Firmas": firmas_txt,
-                "Detalle": obs,
-            }
+        filas_html.append(
+            "<tr>"
+            f'<td class="num">{d.numero}</td>'
+            f'<td class="nowrap-cell"><strong>{_esc(archivos_col)}</strong></td>'
+            f'<td class="nowrap-cell">{estado_badge}</td>'
+            f'<td class="num">{_esc(hojas_txt)}</td>'
+            f"<td>{firmas_html}</td>"
+            f'<td class="wrap-cell">{_esc(obs)}</td>'
+            "</tr>"
         )
 
-    st.dataframe(filas, use_container_width=True, hide_index=True)
+    tabla = (
+        '<div class="erp-table-wrap">'
+        '<table class="erp-table">'
+        "<thead><tr>"
+        '<th class="num">#</th>'
+        "<th>Documento</th>"
+        "<th>Estado</th>"
+        '<th class="num">Hojas</th>'
+        "<th>Firmas</th>"
+        "<th>Observaciones</th>"
+        "</tr></thead>"
+        f'<tbody>{"".join(filas_html)}</tbody>'
+        "</table></div>"
+    )
+    st.markdown(tabla, unsafe_allow_html=True)
 
-    extras_info = []
+
+def _mostrar_reporte(report: ContractReport) -> None:
+    nombre_cto = Path(report.carpeta_contrato).name
+    st.markdown(
+        f'<div class="erp-section-title">Resumen de revisión — {_esc(nombre_cto)}</div>',
+        unsafe_allow_html=True,
+    )
+
+    if report.errores:
+        for err in report.errores:
+            st.markdown(_alert_html("Proceso detenido", err, "err"), unsafe_allow_html=True)
+        return
+
+    # 1. KPIs compactos
+    total_ob = len(report.documentos_obligatorios)
+    completos_ob = len(report.documentos_ok)
+    faltantes = len(report.documentos_faltantes)
+    alertas_pags = len(report.documentos_con_alerta_paginas)
+    alertas_firmas = len(report.alertas_firmas)
+    total_ollama = report.llamadas_ollama_clasificacion + report.llamadas_ollama_firmas
+
+    st.markdown(
+        _kpi_strip_html(
+            [
+                ("Obligatorios OK", f"{completos_ob}/{total_ob}", "val-ok" if completos_ob == total_ob else "val-warn"),
+                ("Docs faltantes", str(faltantes), "val-err" if faltantes > 0 else "val-ok"),
+                ("Alertas páginas", str(alertas_pags), "val-warn" if alertas_pags > 0 else "val-ok"),
+                ("Alertas firmas", str(alertas_firmas), "val-err" if alertas_firmas > 0 else "val-ok"),
+                ("Hojas enderezadas", str(report.paginas_rotadas_total), ""),
+                ("Tiempo", f"{report.duracion_segundos:.1f} s", ""),
+            ]
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # 2. Estado general y avisos de contexto (no bloquean)
+    if faltantes == 0 and alertas_pags == 0 and alertas_firmas == 0:
+        st.markdown(
+            _alert_html(
+                "Expediente completo",
+                "Todos los documentos obligatorios (y opcionales incluidos) están completos, ordenados, con todas sus hojas y firmas.",
+                "ok",
+            ),
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            _alert_html(
+                "Organizado con novedades",
+                f"Los documentos encontrados quedaron renombrados respetando su numeración. "
+                f"Pendientes por revisar: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas.",
+                "info",
+            ),
+            unsafe_allow_html=True,
+        )
+
+    vc = report.validacion_contexto
+    if vc.warning_colegio:
+        st.markdown(_alert_html("Colegio", vc.warning_colegio, "warn"), unsafe_allow_html=True)
+    if vc.warning_vigencia:
+        st.markdown(_alert_html("Vigencia", vc.warning_vigencia, "warn"), unsafe_allow_html=True)
+    if vc.warning_contrato:
+        st.markdown(_alert_html("Número de contrato", vc.warning_contrato, "warn"), unsafe_allow_html=True)
+    if report.archivos_no_soportados:
+        st.markdown(
+            _alert_html(
+                "Archivos no soportados",
+                f"Se dejaron intactos en la carpeta sin procesar: {', '.join(report.archivos_no_soportados)}.",
+                "warn",
+            ),
+            unsafe_allow_html=True,
+        )
+    for adv in report.advertencias_generales:
+        st.markdown(_alert_html("Aviso", adv, "warn"), unsafe_allow_html=True)
+
+    # 3. Cuadre financiero
+    _render_cuadre_financiero(report)
+
+    # 4. Checklist 1-14
+    _render_tabla_checklist(report)
+
+    extras_info: list[str] = []
     if report.otros_documentos_paginas > 0:
         extras_info.append(
-            f"📎 **Otros documentos:** `{report.otros_documentos_archivo}` ({report.otros_documentos_paginas} pág.)"
+            f"Otros documentos: {report.otros_documentos_archivo} ({report.otros_documentos_paginas} pág.)"
         )
     if report.fotos_convertidas > 0:
-        extras_info.append(f"🖼️ **Fotos convertidas a PDF:** {report.fotos_convertidas}")
+        extras_info.append(f"Fotos convertidas a PDF: {report.fotos_convertidas}")
     if report.paginas_en_blanco_omitidas > 0:
-        extras_info.append(f"⬜ **Páginas 100% en blanco omitidas:** {report.paginas_en_blanco_omitidas}")
+        extras_info.append(f"Hojas 100% en blanco omitidas: {report.paginas_en_blanco_omitidas}")
     if extras_info:
-        st.caption(" · ".join(extras_info))
+        st.markdown(
+            f'<div class="erp-meta-bar">{_esc("  |  ".join(extras_info))}</div>',
+            unsafe_allow_html=True,
+        )
 
-    # 2. Alertas detalladas de faltantes, páginas y firmas con recorte visual
-    if report.documentos_faltantes:
-        st.markdown("### ❌ Documentos obligatorios faltantes")
-        for d in report.documentos_faltantes:
-            st.error(f"**{d.nombre_archivo}** — {d.nombre}")
-
+    # 5. Alertas detalladas de páginas y firmas con recorte visual
     if report.documentos_con_alerta_paginas:
-        st.markdown("### ⚠️ Posibles páginas faltantes o extras")
+        st.markdown(
+            '<div class="erp-section-title">Detalle de alertas de páginas</div>',
+            unsafe_allow_html=True,
+        )
         for d in report.documentos_con_alerta_paginas:
-            msg = f"**{', '.join(d.archivos_generados) or d.nombre_archivo}**: {d.alerta_paginas or ''}"
+            nombre_doc = ", ".join(d.archivos_generados) or d.nombre_archivo
+            cuerpo = d.alerta_paginas or ""
             if d.secciones_faltantes:
-                msg += "\n\nSecciones no detectadas: " + ", ".join(d.secciones_faltantes)
-            st.warning(msg)
+                cuerpo += f" Secciones no detectadas: {', '.join(d.secciones_faltantes)}."
+            st.markdown(_alert_html(nombre_doc, cuerpo.strip(), "warn"), unsafe_allow_html=True)
 
     if report.alertas_firmas:
-        st.markdown("### ✍️ Alertas de firmas (revisión visual)")
+        st.markdown(
+            '<div class="erp-section-title">Revisión visual de firmas pendientes</div>',
+            unsafe_allow_html=True,
+        )
         for f in report.alertas_firmas:
-            col_txt, col_img = st.columns([2, 1])
-            with col_txt:
-                icono = "❌" if f.estado == "SIN_FIRMA" else "🟡"
-                st.warning(
-                    f"{icono} **{f.doc_archivo}** (pág. {f.pagina_documento}) — "
-                    f"Firma requerida: **{f.rol}** — Estado: **{f.estado}**\n\n"
-                    f"_{f.detalle}_"
-                )
-            with col_img:
-                if f.recorte_png:
-                    st.image(
-                        f.recorte_png,
-                        caption=f"Zona de firma ({f.rol})",
-                        use_container_width=True,
+            with st.container(border=True):
+                col_txt, col_img = st.columns([2, 1])
+                with col_txt:
+                    nivel = "err" if f.estado == "SIN_FIRMA" else "warn"
+                    etq = "Sin firma" if f.estado == "SIN_FIRMA" else "Firma dudosa"
+                    st.markdown(
+                        f"**{_esc(f.doc_archivo)}** (pág. {f.pagina_documento}) — "
+                        f"Rol requerido: **{_esc(f.rol)}** &nbsp; {_badge_html(etq, nivel)}",
+                        unsafe_allow_html=True,
                     )
+                    st.caption(f.detalle)
+                with col_img:
+                    if f.recorte_png:
+                        st.image(
+                            f.recorte_png,
+                            caption=f"Zona de firma ({f.rol})",
+                            width="stretch",
+                        )
 
-    # 3. Información técnica colapsable
-    with st.expander("🔍 Ver detalle técnico y recortes de todas las firmas"):
+    # 6. Detalle técnico colapsable
+    with st.expander("Detalle técnico y recortes de todas las firmas"):
         st.caption(
             f"Colegio: {vc.colegio_esperado or '—'} (OCR: {vc.colegio_detectado or '—'}) | "
             f"Vigencia: {vc.vigencia_esperada or '—'} (OCR: {vc.vigencia_detectada or '—'}) | "
@@ -225,7 +803,7 @@ def _mostrar_reporte(report: ContractReport) -> None:
         )
         st.caption(
             f"Páginas procesadas: {report.total_paginas_entrada} | "
-            f"Consultas a Ollama: {total_ollama} "
+            f"Consultas Ollama: {total_ollama} "
             f"(clasificación: {report.llamadas_ollama_clasificacion}, firmas: {report.llamadas_ollama_firmas}) | "
             f"Estado Ollama: {report.ollama_estado}"
         )
@@ -235,35 +813,68 @@ def _mostrar_reporte(report: ContractReport) -> None:
             cols = st.columns(3)
             for idx, f in enumerate(todas_firmas):
                 with cols[idx % 3]:
-                    estado_ico = "✅" if f.estado == "FIRMADO" else ("❌" if f.estado == "SIN_FIRMA" else "🟡")
-                    st.markdown(f"**{estado_ico} {f.doc_archivo}** — {f.rol}")
+                    nivel = "ok" if f.estado == "FIRMADO" else ("err" if f.estado == "SIN_FIRMA" else "warn")
+                    etq = "OK" if f.estado == "FIRMADO" else ("Falta" if f.estado == "SIN_FIRMA" else "Dudosa")
+                    st.markdown(
+                        f"**{_esc(f.doc_archivo)}** — {_esc(f.rol)} &nbsp; {_badge_html(etq, nivel)}",
+                        unsafe_allow_html=True,
+                    )
                     if f.recorte_png:
-                        st.image(f.recorte_png, use_container_width=True)
+                        st.image(f.recorte_png, width="stretch")
                     st.caption(f"{f.metodo} · {f.detalle}")
 
 
 def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, catalogo: dict) -> None:
     col1, col2, col3 = st.columns(3)
     with col1:
-        colegio_sel = st.selectbox("1. Colegio (Institución)", colegios, key="ind_colegio")
+        colegio_sel = st.selectbox(
+            "Colegio (Institución)",
+            options=colegios,
+            index=None,
+            placeholder="Escribe o elige un colegio…",
+            filter_mode="contains",
+            key="ind_colegio",
+        )
     with col2:
         vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
-        vigencia_sel = st.selectbox("2. Vigencia (Año)", vigencias, key="ind_vigencia") if vigencias else None
+        vigencia_sel = st.selectbox(
+            "Vigencia (Año)",
+            options=vigencias,
+            index=None,
+            placeholder="Escribe o elige la vigencia…",
+            filter_mode="contains",
+            disabled=not bool(vigencias),
+            key="ind_vigencia",
+        )
     with col3:
         contratos = (
             listar_contratos(ruta_raiz, colegio_sel, vigencia_sel)
             if colegio_sel and vigencia_sel
             else []
         )
-        contrato_sel = st.selectbox("3. Contrato", contratos, key="ind_contrato") if contratos else None
+        contrato_sel = st.selectbox(
+            "Contrato",
+            options=contratos,
+            index=None,
+            placeholder="Escribe o elige el contrato…",
+            filter_mode="contains",
+            disabled=not bool(contratos),
+            key="ind_contrato",
+        )
 
     if not (colegio_sel and vigencia_sel and contrato_sel):
-        st.info("Selecciona colegio, vigencia y contrato para continuar.")
+        st.markdown(
+            _alert_html("", "Selecciona colegio, vigencia y contrato para inspeccionar y organizar la carpeta.", "info"),
+            unsafe_allow_html=True,
+        )
         return
 
     carpeta_contrato = obtener_carpeta_contrato(ruta_raiz, colegio_sel, vigencia_sel, contrato_sel)
     if not carpeta_contrato:
-        st.error("No se pudo localizar la carpeta del contrato.")
+        st.markdown(
+            _alert_html("Error", "No se pudo localizar la carpeta del contrato seleccionado.", "err"),
+            unsafe_allow_html=True,
+        )
         return
 
     archivos_actuales = listar_archivos_entrada_en_carpeta(carpeta_contrato)
@@ -272,44 +883,49 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
     n_fotos = sum(1 for a in archivos_actuales if es_archivo_imagen(a))
 
     with st.container(border=True):
-        info_c1, info_c2 = st.columns([3, 1])
+        info_c1, info_c2, info_c3 = st.columns([4, 1.4, 1.6])
         with info_c1:
-            st.markdown(f"**Carpeta seleccionada:** `{carpeta_contrato}`")
-            resumen_arch = f"PDFs en carpeta: **{n_pdfs}**" + (f" · Fotos: **{n_fotos}**" if n_fotos else "")
-            st.write(
-                f"{resumen_arch} · Puedes organizar esta carpeta cuántas veces necesites "
-                "(solo toma los archivos actuales, ignorando subcarpetas)."
+            resumen_arch = f"{n_pdfs} PDF(s)" + (f", {n_fotos} foto(s)" if n_fotos else "")
+            st.markdown(f"**Ruta:** `{carpeta_contrato}`")
+            st.caption(
+                f"Archivos detectados: {resumen_arch}. Solo se leen archivos directos de la carpeta "
+                "(subcarpetas y respaldos previos se ignoran)."
             )
-            if archivos_no_sop:
-                st.warning(
-                    f"⚠️ Archivo(s) no soportado(s) detectado(s) en la carpeta: "
-                    f"{', '.join(p.name for p in archivos_no_sop)}"
-                )
         with info_c2:
-            if st.button("📁 Abrir carpeta", use_container_width=True, key="ind_abrir"):
-                _abrir_carpeta_en_explorador(carpeta_contrato)
+            if st.button("Abrir carpeta", width="stretch", key="ind_abrir"):
+                _abrir_carpeta_en_explorador(carpeta_contrato, ruta_raiz)
+        with info_c3:
+            ejecutar = st.button(
+                "Organizar contrato",
+                type="primary",
+                width="stretch",
+                disabled=(len(archivos_actuales) == 0),
+                key="ind_btn_go",
+            )
+
+        if archivos_no_sop:
+            st.markdown(
+                _alert_html(
+                    "Archivos no soportados",
+                    f"{', '.join(p.name for p in archivos_no_sop)} (no se procesarán ni eliminarán).",
+                    "warn",
+                ),
+                unsafe_allow_html=True,
+            )
 
         if archivos_actuales:
-            with st.expander(f"Ver lista de archivos en la carpeta ({len(archivos_actuales)})"):
+            with st.expander(f"Ver archivos en carpeta ({len(archivos_actuales)})"):
                 for p in archivos_actuales:
-                    icono = "🖼️" if es_archivo_imagen(p) else "📄"
-                    st.text(f"{icono} {p.name}")
-
-    ejecutar = st.button(
-        "🚀 Organizar y revisar contrato",
-        type="primary",
-        use_container_width=True,
-        disabled=(len(archivos_actuales) == 0),
-        key="ind_btn_go",
-    )
+                    tipo = "Imagen" if es_archivo_imagen(p) else "PDF"
+                    st.text(f"[{tipo}] {p.name}")
 
     if ejecutar:
-        barra = st.progress(0.0, text="Iniciando...")
+        barra = st.progress(0.0, text="Iniciando proceso…")
 
         def _actualizar_progreso(valor: float, texto: str) -> None:
             barra.progress(valor, text=texto)
 
-        with st.spinner("Procesando páginas, detectando rotaciones, clasificando y verificando firmas..."):
+        with st.spinner("Leyendo páginas, corrigiendo orientación, clasificando y verificando firmas…"):
             reporte = organizar_contrato(
                 carpeta_contrato=carpeta_contrato,
                 config=config,
@@ -331,12 +947,109 @@ def _render_tab_individual(ruta_raiz: Path, colegios: list[str], config: dict, c
         _mostrar_reporte(st.session_state["ultimo_reporte"])
 
 
-def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalogo: dict) -> None:
-    st.caption(
-        "Ve añadiendo a la lista los contratos que quieras organizar (de cualquier colegio o vigencia, "
-        "incluso si ya los organizaste antes cuando faltaban documentos) y presiona **Organizar lote completo**."
+def _render_tablero_lote(lote_res: list[tuple[str, ContractReport]]) -> None:
+    st.markdown(
+        '<div class="erp-section-title">Tablero resumen del lote</div>',
+        unsafe_allow_html=True,
     )
 
+    total_lote = len(lote_res)
+    completos_lote = 0
+    con_novedades = 0
+    tiempo_total = 0.0
+    filas_html: list[str] = []
+
+    for etiqueta, rep in lote_res:
+        tiempo_total += rep.duracion_segundos
+        if rep.errores:
+            con_novedades += 1
+            estado_badge = _badge_html("Error", "err")
+            checklist_txt = "—"
+            novedades = "; ".join(rep.errores)
+        else:
+            ok_n = len(rep.documentos_ok)
+            tot_n = len(rep.documentos_obligatorios)
+            warns: list[str] = []
+            vc = rep.validacion_contexto
+            if vc.warning_colegio:
+                warns.append("Colegio no coincide")
+            if vc.warning_vigencia:
+                warns.append("Vigencia no coincide")
+            if vc.warning_contrato:
+                warns.append("N° contrato no coincide")
+            if rep.validacion_financiera.estado == "NO_CUADRA":
+                warns.append("Descuadre egresos vs. contrato")
+            if rep.archivos_no_soportados:
+                warns.append(f"{len(rep.archivos_no_soportados)} archivo(s) no soportado(s)")
+            if rep.documentos_faltantes:
+                warns.append(f"{len(rep.documentos_faltantes)} doc(s) faltante(s)")
+            if rep.documentos_con_alerta_paginas:
+                warns.append(f"{len(rep.documentos_con_alerta_paginas)} alerta(s) de páginas")
+            if rep.alertas_firmas:
+                warns.append(f"{len(rep.alertas_firmas)} alerta(s) de firmas")
+
+            if ok_n == tot_n and not warns:
+                completos_lote += 1
+                estado_badge = _badge_html("Completo", "ok")
+                novedades = "Sin novedades"
+            else:
+                con_novedades += 1
+                estado_badge = _badge_html("Revisar", "warn")
+                novedades = " · ".join(warns)
+
+            checklist_txt = f"{ok_n}/{tot_n}"
+
+        filas_html.append(
+            "<tr>"
+            f'<td class="nowrap-cell"><strong>{_esc(etiqueta)}</strong></td>'
+            f'<td class="nowrap-cell">{estado_badge}</td>'
+            f'<td class="num">{_esc(checklist_txt)}</td>'
+            f'<td class="num">{rep.duracion_segundos:.1f} s</td>'
+            f'<td class="wrap-cell">{_esc(novedades)}</td>'
+            "</tr>"
+        )
+
+    st.markdown(
+        _kpi_strip_html(
+            [
+                ("Contratos procesados", str(total_lote), ""),
+                ("Completos", str(completos_lote), "val-ok" if completos_lote > 0 else ""),
+                ("Con novedades", str(con_novedades), "val-warn" if con_novedades > 0 else "val-ok"),
+                ("Tiempo total", f"{tiempo_total:.1f} s", ""),
+            ]
+        ),
+        unsafe_allow_html=True,
+    )
+
+    tabla = (
+        '<div class="erp-table-wrap">'
+        '<table class="erp-table">'
+        "<thead><tr>"
+        "<th>Contrato</th>"
+        "<th>Estado</th>"
+        '<th class="num">Obligatorios</th>'
+        '<th class="num">Tiempo</th>'
+        "<th>Novedades</th>"
+        "</tr></thead>"
+        f'<tbody>{"".join(filas_html)}</tbody>'
+        "</table></div>"
+    )
+    st.markdown(tabla, unsafe_allow_html=True)
+
+    nombres_lote = [etq for etq, _ in lote_res]
+    sel_detalle = st.selectbox(
+        "Ver checklist completo y recortes de firmas de un contrato del lote",
+        options=nombres_lote,
+        filter_mode="contains",
+        key="lote_ver_detalle",
+    )
+    for etq, rep in lote_res:
+        if etq == sel_detalle:
+            _mostrar_reporte(rep)
+            break
+
+
+def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalogo: dict) -> None:
     if "cola_lote" not in st.session_state:
         st.session_state["cola_lote"] = []
 
@@ -344,16 +1057,27 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
     rutas_en_cola = {item["ruta"] for item in cola}
 
     with st.container(border=True):
-        st.markdown("#### ➕ Añadir contratos al lote")
+        st.markdown("**Añadir contratos al lote**")
         c1, c2, c3 = st.columns(3)
         with c1:
-            colegio_sel = st.selectbox("1. Colegio (Institución)", colegios, key="lote_colegio")
+            colegio_sel = st.selectbox(
+                "Colegio (Institución)",
+                options=colegios,
+                index=None,
+                placeholder="Escribe o elige un colegio…",
+                filter_mode="contains",
+                key="lote_colegio",
+            )
         with c2:
             vigencias = listar_vigencias(ruta_raiz, colegio_sel) if colegio_sel else []
-            vigencia_sel = (
-                st.selectbox("2. Vigencia (Año)", vigencias, key="lote_vigencia")
-                if vigencias
-                else None
+            vigencia_sel = st.selectbox(
+                "Vigencia (Año)",
+                options=vigencias,
+                index=None,
+                placeholder="Escribe o elige la vigencia…",
+                filter_mode="contains",
+                disabled=not bool(vigencias),
+                key="lote_vigencia",
             )
         with c3:
             contratos = (
@@ -361,17 +1085,21 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 if colegio_sel and vigencia_sel
                 else []
             )
-            contrato_sel = (
-                st.selectbox("3. Contrato", contratos, key="lote_contrato")
-                if contratos
-                else None
+            contrato_sel = st.selectbox(
+                "Contrato",
+                options=contratos,
+                index=None,
+                placeholder="Escribe o elige el contrato…",
+                filter_mode="contains",
+                disabled=not bool(contratos),
+                key="lote_contrato",
             )
 
-        b1, b2 = st.columns([2, 2])
+        b1, b2 = st.columns(2)
         with b1:
             if st.button(
-                "➕ Añadir este contrato a la lista",
-                use_container_width=True,
+                "Añadir este contrato",
+                width="stretch",
                 disabled=not (colegio_sel and vigencia_sel and contrato_sel),
                 key="lote_btn_add_one",
             ):
@@ -393,12 +1121,13 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                                 "ruta": str(carp),
                             }
                         )
+                        st.session_state["confirm_vaciar_lote"] = False
                         st.rerun()
 
         with b2:
             if st.button(
-                "➕ Añadir todos los de este colegio/vigencia",
-                use_container_width=True,
+                "Añadir todos los de este colegio y vigencia",
+                width="stretch",
                 disabled=not (colegio_sel and vigencia_sel and contratos),
                 key="lote_btn_add_all",
             ):
@@ -420,44 +1149,70 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                     rutas_en_cola.add(str(carp))
                     agregados += 1
                 if agregados > 0:
+                    st.session_state["confirm_vaciar_lote"] = False
                     st.rerun()
                 else:
-                    st.info("No había contratos nuevos con archivos para añadir en este colegio y vigencia.")
+                    st.info("No había contratos nuevos con archivos para añadir.")
 
-    st.markdown(f"#### 📋 Lista del lote ({len(cola)} contrato(s))")
+    st.markdown(
+        f'<div class="erp-section-title">Lista del lote ({len(cola)} contrato(s))</div>',
+        unsafe_allow_html=True,
+    )
     if not cola:
-        st.info("Aún no has añadido contratos a la lista. Selecciónalos arriba y haz clic en **➕ Añadir este contrato a la lista**.")
+        st.markdown(
+            _alert_html("", "Añade uno o varios contratos arriba y presiona Organizar lote completo.", "info"),
+            unsafe_allow_html=True,
+        )
     else:
         for idx, item in enumerate(cola):
             carp = Path(item["ruta"])
             n_arch = len(listar_archivos_entrada_en_carpeta(carp))
 
-            row_c1, row_c2 = st.columns([6, 1])
+            row_c1, row_c2 = st.columns([6.5, 1])
             with row_c1:
                 st.markdown(
-                    f"**{idx + 1}.** `{item['colegio']}` → `{item['vigencia']}` → **{item['contrato']}** "
-                    f"({n_arch} archivo(s) en carpeta)"
+                    f'<div class="erp-queue-row">'
+                    f'<span class="erp-mono" style="color:#64748B;">{idx + 1}.</span> '
+                    f'<strong>{_esc(item["colegio"])}</strong> / {_esc(item["vigencia"])} / '
+                    f'<strong>{_esc(item["contrato"])}</strong> '
+                    f'<span style="color:#64748B;">({n_arch} archivo(s))</span>'
+                    f"</div>",
+                    unsafe_allow_html=True,
                 )
             with row_c2:
-                if st.button("🗑️ Quitar", key=f"lote_rm_{idx}", use_container_width=True):
+                if st.button("Quitar", key=f"lote_rm_{idx}", width="stretch"):
                     cola.pop(idx)
+                    st.session_state["confirm_vaciar_lote"] = False
                     st.rerun()
 
-        act1, act2 = st.columns([3, 1])
+        act1, act2 = st.columns([3.5, 1.5])
         with act1:
             ejecutar_lote = st.button(
-                f"🚀 Organizar lote completo ({len(cola)} contrato(s))",
+                f"Organizar lote completo ({len(cola)})",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key="lote_btn_go",
             )
         with act2:
-            if st.button("🧹 Vaciar lista", use_container_width=True, key="lote_btn_clear"):
-                st.session_state["cola_lote"] = []
-                st.rerun()
+            if not st.session_state.get("confirm_vaciar_lote", False):
+                if st.button("Vaciar lista", width="stretch", key="lote_btn_clear"):
+                    st.session_state["confirm_vaciar_lote"] = True
+                    st.rerun()
+            else:
+                cf1, cf2 = st.columns(2)
+                with cf1:
+                    if st.button("Confirmar", type="primary", width="stretch", key="lote_btn_clear_yes"):
+                        st.session_state["cola_lote"] = []
+                        st.session_state["confirm_vaciar_lote"] = False
+                        st.rerun()
+                with cf2:
+                    if st.button("Cancelar", width="stretch", key="lote_btn_clear_no"):
+                        st.session_state["confirm_vaciar_lote"] = False
+                        st.rerun()
 
         if ejecutar_lote:
-            barra_global = st.progress(0.0, text="Preparando lote...")
+            st.session_state["confirm_vaciar_lote"] = False
+            barra_global = st.progress(0.0, text="Preparando lote…")
             barra_actual = st.progress(0.0, text="")
             resultados_lote: list[tuple[str, ContractReport]] = []
 
@@ -485,108 +1240,87 @@ def _render_tab_lote(ruta_raiz: Path, colegios: list[str], config: dict, catalog
                 )
                 resultados_lote.append((etiqueta, rep))
 
-            barra_global.progress(1.0, text=f"¡Lote completado! ({total_lote} contrato(s))")
+            barra_global.progress(1.0, text=f"Lote completado ({total_lote} contrato(s)).")
             barra_actual.empty()
             st.session_state["ultimo_lote"] = resultados_lote
 
-    if "ultimo_lote" in st.session_state and st.session_state["ultimo_lote"]:
-        st.divider()
-        st.subheader("📊 Tablero resumen del lote")
-        lote_res: list[tuple[str, ContractReport]] = st.session_state["ultimo_lote"]
-
-        filas_lote = []
-        for etiqueta, rep in lote_res:
-            if rep.errores:
-                estado = "🔒 Error / Contraseña"
-                checklist_txt = "No procesado"
-                novedades = "; ".join(rep.errores)
-            else:
-                ok_n = len(rep.documentos_ok)
-                tot_n = len(rep.documentos_obligatorios)
-                warns = []
-                vc = rep.validacion_contexto
-                if vc.warning_colegio:
-                    warns.append("Colegio no coincide")
-                if vc.warning_vigencia:
-                    warns.append("Vigencia no coincide")
-                if vc.warning_contrato:
-                    warns.append("N° contrato no coincide/mezclado")
-                if rep.validacion_financiera.estado == "NO_CUADRA":
-                    warns.append("Egresos no cuadran con contrato")
-                if rep.archivos_no_soportados:
-                    warns.append(f"{len(rep.archivos_no_soportados)} archivo(s) no soportado(s)")
-                if rep.documentos_faltantes:
-                    warns.append(f"{len(rep.documentos_faltantes)} doc(s) faltante(s)")
-                if rep.documentos_con_alerta_paginas:
-                    warns.append(f"{len(rep.documentos_con_alerta_paginas)} alerta(s) páginas")
-                if rep.alertas_firmas:
-                    warns.append(f"{len(rep.alertas_firmas)} alerta(s) firmas")
-
-                estado = "✅ Todo OK" if (ok_n == tot_n and not warns) else "⚠️ Revisar"
-                checklist_txt = f"{ok_n}/{tot_n}"
-                novedades = " | ".join(warns) if warns else "Sin novedades"
-
-            filas_lote.append(
-                {
-                    "Contrato": etiqueta,
-                    "Estado": estado,
-                    "Obligatorios": checklist_txt,
-                    "Tiempo": f"{rep.duracion_segundos:.1f}s",
-                    "Novedades": novedades,
-                }
-            )
-
-        st.dataframe(filas_lote, use_container_width=True, hide_index=True)
-
-        nombres_lote = [etq for etq, _ in lote_res]
-        sel_detalle = st.selectbox(
-            "Ver checklist completo y fotos de firmas de un contrato del lote:",
-            options=nombres_lote,
-            key="lote_ver_detalle",
-        )
-        for etq, rep in lote_res:
-            if etq == sel_detalle:
-                _mostrar_reporte(rep)
-                break
+    if st.session_state.get("ultimo_lote"):
+        _render_tablero_lote(st.session_state["ultimo_lote"])
 
 
 def _render_tab_historial() -> None:
     st.caption(
-        "Registro informativo de las últimas ejecuciones. Esto no bloquea ni cambia el estado de ninguna carpeta: "
-        "siempre puedes volver a organizar cualquier contrato cuando lleguen más documentos."
+        "Registro informativo de las últimas ejecuciones. No bloquea ni cambia el estado de las carpetas: "
+        "siempre puedes volver a organizar un contrato cuando lleguen nuevos documentos."
     )
     entradas = cargar_historial()
     if not entradas:
-        st.info("Todavía no hay ejecuciones registradas en el historial.")
+        st.markdown(
+            _alert_html("", "Todavía no hay ejecuciones registradas en el historial.", "info"),
+            unsafe_allow_html=True,
+        )
         return
 
-    filas = [
-        {
-            "Fecha": e.get("fecha", ""),
-            "Colegio": e.get("colegio", ""),
-            "Vigencia": e.get("vigencia", ""),
-            "Contrato": e.get("contrato", ""),
-            "Estado": e.get("estado", ""),
-            "Obligatorios": e.get("checklist", ""),
-            "Doc 14": e.get("doc_14", "No"),
-            "Tiempo": f"{e.get('duracion_s', 0)}s",
-            "Novedades": e.get("novedades", ""),
-        }
-        for e in entradas
-    ]
-    st.dataframe(filas, use_container_width=True, hide_index=True)
+    filas_html: list[str] = []
+    for e in entradas:
+        etq_est, nivel_est = _limpiar_estado_legado(str(e.get("estado", "")))
+        filas_html.append(
+            "<tr>"
+            f'<td class="num">{_esc(e.get("fecha", ""))}</td>'
+            f'<td class="nowrap-cell">{_esc(e.get("colegio", ""))}</td>'
+            f'<td class="num">{_esc(e.get("vigencia", ""))}</td>'
+            f'<td class="nowrap-cell"><strong>{_esc(e.get("contrato", ""))}</strong></td>'
+            f'<td class="nowrap-cell">{_badge_html(etq_est, nivel_est)}</td>'
+            f'<td class="num">{_esc(e.get("checklist", ""))}</td>'
+            f'<td class="nowrap-cell">{_esc(e.get("doc_14", "No"))}</td>'
+            f'<td class="num">{_esc(e.get("duracion_s", 0))} s</td>'
+            f'<td class="wrap-cell">{_esc(e.get("novedades", ""))}</td>'
+            "</tr>"
+        )
 
-    if st.button("🧹 Limpiar historial", key="hist_btn_clear"):
-        limpiar_historial()
-        st.rerun()
+    tabla = (
+        '<div class="erp-table-wrap">'
+        '<table class="erp-table">'
+        "<thead><tr>"
+        '<th class="num">Fecha</th>'
+        "<th>Colegio</th>"
+        '<th class="num">Vigencia</th>'
+        "<th>Contrato</th>"
+        "<th>Estado</th>"
+        '<th class="num">Obligatorios</th>'
+        "<th>Doc 14</th>"
+        '<th class="num">Tiempo</th>'
+        "<th>Novedades</th>"
+        "</tr></thead>"
+        f'<tbody>{"".join(filas_html)}</tbody>'
+        "</table></div>"
+    )
+    st.markdown(tabla, unsafe_allow_html=True)
+
+    if not st.session_state.get("confirm_limpiar_hist", False):
+        if st.button("Limpiar historial", key="hist_btn_clear"):
+            st.session_state["confirm_limpiar_hist"] = True
+            st.rerun()
+    else:
+        c1, c2, _ = st.columns([1.2, 1.2, 4])
+        with c1:
+            if st.button("Confirmar limpieza", type="primary", width="stretch", key="hist_btn_clear_yes"):
+                limpiar_historial()
+                st.session_state["confirm_limpiar_hist"] = False
+                st.rerun()
+        with c2:
+            if st.button("Cancelar", width="stretch", key="hist_btn_clear_no"):
+                st.session_state["confirm_limpiar_hist"] = False
+                st.rerun()
 
 
 def main() -> None:
+    st.markdown(ERP_CSS, unsafe_allow_html=True)
     config = load_config()
     catalogo = load_catalog()
 
     with st.sidebar:
-        st.header("⚙️ Configuración")
+        st.header("Configuración")
         ruta_inst_input = st.text_input(
             "Carpeta raíz de instituciones",
             value=config.get("ruta_instituciones", ""),
@@ -596,57 +1330,63 @@ def main() -> None:
         ruta_obj = Path(ruta_inst_input.strip()) if ruta_inst_input.strip() else None
         if ruta_obj and ruta_obj.exists() and ruta_obj.is_dir():
             n_col = len(listar_instituciones(ruta_obj))
-            st.success(f"Carpeta válida ({n_col} colegio(s) encontrado(s))")
+            st.success(f"Carpeta válida ({n_col} colegio(s))")
         else:
-            st.error("La ruta no existe en este computador.")
+            st.error("La ruta no existe en este equipo.")
 
         st.divider()
-        st.subheader("🤖 Ollama local (solo dudas)")
+        st.subheader("Ollama local (respaldo)")
         ollama_hab = st.checkbox(
             "Usar Ollama como respaldo",
             value=bool(config.get("ollama_habilitado", True)),
             help="Solo se consulta si una página o firma sale dudosa en OCR/OpenCV.",
         )
         ollama_url = st.text_input(
-            "URL de Ollama",
+            "URL local de Ollama",
             value=str(config.get("ollama_url", "http://localhost:11434")),
+            help="Por seguridad solo se permiten direcciones locales (localhost o 127.0.0.1).",
         )
         ollama_modelo = st.text_input(
             "Modelo visual",
             value=str(config.get("ollama_modelo", "gemma3:4b")),
-            help="Recomendado: gemma3:4b (256 tokens fijos por imagen, sin bucles de pensamiento)",
+            help="Recomendado: gemma3:4b.",
         )
 
         st.divider()
-        st.subheader("🧹 Limpieza automática de _originales")
+        st.subheader("Retención de respaldos")
         dias_ret = st.number_input(
-            "Borrar respaldos después de (días)",
+            "Conservar respaldos en _originales (días)",
             min_value=1,
             max_value=365,
             value=int(config.get("dias_retencion_originales", 30)),
-            help="Al abrir la app se eliminan automáticamente los respaldos de _originales más antiguos que estos días.",
+            help="Al abrir la aplicación se eliminan automáticamente los respaldos más antiguos que este límite.",
         )
 
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            if st.button("💾 Guardar", use_container_width=True):
-                config["ruta_instituciones"] = ruta_inst_input.strip()
-                config["ollama_habilitado"] = ollama_hab
-                config["ollama_url"] = ollama_url.strip()
-                config["ollama_modelo"] = ollama_modelo.strip()
-                config["dias_retencion_originales"] = int(dias_ret)
-                save_config(config)
-                st.success("Guardado en config.json")
-                st.rerun()
+            if st.button("Guardar", type="primary", width="stretch"):
+                url_limpia = ollama_url.strip()
+                ok_url, msg_url = validar_url_ollama_local(url_limpia)
+                if not ok_url:
+                    st.error(msg_url)
+                else:
+                    config["ruta_instituciones"] = ruta_inst_input.strip()
+                    config["ollama_habilitado"] = ollama_hab
+                    config["ollama_url"] = url_limpia
+                    config["ollama_modelo"] = ollama_modelo.strip()
+                    config["dias_retencion_originales"] = int(dias_ret)
+                    save_config(config)
+                    st.success("Configuración guardada.")
+                    st.rerun()
         with col_s2:
-            if st.button("🔌 Probar Ollama", use_container_width=True):
+            if st.button("Probar Ollama", width="stretch"):
                 ok, msg, _ = verificar_conexion_ollama(ollama_url.strip(), ollama_modelo.strip())
                 if ok:
                     st.success(msg)
                 else:
                     st.warning(msg)
 
-        if st.button("🧹 Limpiar respaldos viejos ahora", use_container_width=True):
+        if st.button("Limpiar respaldos antiguos ahora", width="stretch"):
             if ruta_obj and ruta_obj.exists():
                 elim, vacias = limpiar_originales_antiguos(ruta_obj, dias_retencion=int(dias_ret))
                 if elim > 0 or vacias > 0:
@@ -654,7 +1394,6 @@ def main() -> None:
                 else:
                     st.info(f"No hay respaldos con más de {int(dias_ret)} días.")
 
-        # Limpieza mensual automática una vez por sesión al abrir la app
         if ruta_obj and ruta_obj.exists() and not st.session_state.get("_limpieza_mensual_hecha"):
             st.session_state["_limpieza_mensual_hecha"] = True
             elim_auto, _ = limpiar_originales_antiguos(
@@ -662,18 +1401,18 @@ def main() -> None:
             )
             if elim_auto > 0:
                 st.info(
-                    f"🧹 Limpieza mensual automática: se borraron {elim_auto} respaldo(s) "
-                    f"de `_originales` con más de {int(config.get('dias_retencion_originales', 30))} días."
+                    f"Limpieza automática: se eliminaron {elim_auto} respaldo(s) de _originales "
+                    f"con más de {int(config.get('dias_retencion_originales', 30))} días."
                 )
 
         st.divider()
-        st.subheader("🔄 Actualizaciones")
-        if st.button("🔄 Actualizar programa desde GitHub", use_container_width=True):
+        st.subheader("Actualizaciones")
+        if st.button("Actualizar desde GitHub", width="stretch"):
             script_upd = Path(__file__).resolve().parent / "scripts" / "actualizar_todo.ps1"
             if not script_upd.exists():
                 st.error("No se encontró scripts/actualizar_todo.ps1.")
             else:
-                with st.spinner("Descargando últimos cambios desde GitHub..."):
+                with st.spinner("Descargando última versión desde GitHub…"):
                     proc = subprocess.run(
                         [
                             "powershell",
@@ -690,35 +1429,40 @@ def main() -> None:
                     )
                 if proc.returncode == 0:
                     st.success(
-                        "¡Programa actualizado! Recarga la página (o cierra y vuelve a abrir "
-                        "'Organizar Contratos') para usar la nueva versión."
+                        "Programa actualizado. Recarga esta pestaña o vuelve a abrir la aplicación."
                     )
                 else:
-                    st.error(
-                        "No se pudo actualizar. Verifica tu conexión a internet.\n\n"
-                        + (proc.stderr or proc.stdout or "")[-400:]
-                    )
+                    st.error("No se pudo completar la actualización. Verifica la conexión a internet e inténtalo nuevamente.")
 
-    st.title("📂 Organizador de Contratos Escolares")
-    st.caption(
-        "Descarga los PDFs o fotos del colegio en la carpeta del contrato, selecciónalo y haz clic en Organizar."
+    st.markdown(
+        '<div class="erp-page-header">'
+        '<h1 class="erp-page-title">Organizador de Contratos Escolares</h1>'
+        '<p class="erp-page-subtitle">Selecciona el contrato, organiza sus PDFs y revisa faltantes, firmas y cuadre financiero.</p>'
+        "</div>",
+        unsafe_allow_html=True,
     )
 
     ruta_raiz = Path(config.get("ruta_instituciones", ""))
     if not ruta_raiz.exists() or not ruta_raiz.is_dir():
-        st.warning(
-            "Configura primero la ruta de tu carpeta **instituciones** en el panel izquierdo (⚙️ Configuración)."
+        st.markdown(
+            _alert_html(
+                "Configuración pendiente",
+                "Abre el panel izquierdo (Configuración) e indica la ruta de tu carpeta instituciones.",
+                "warn",
+            ),
+            unsafe_allow_html=True,
         )
         return
 
     colegios = listar_instituciones(ruta_raiz)
     if not colegios:
-        st.info(f"No se encontraron carpetas de colegios dentro de `{ruta_raiz}`.")
+        st.markdown(
+            _alert_html("", f"No se encontraron carpetas de colegios dentro de {ruta_raiz}.", "info"),
+            unsafe_allow_html=True,
+        )
         return
 
-    tab_ind, tab_lote, tab_hist = st.tabs(
-        ["📄 Un contrato", "📚 Varios contratos (en lote)", "🕒 Historial"]
-    )
+    tab_ind, tab_lote, tab_hist = st.tabs(["Un contrato", "Varios contratos (lote)", "Historial"])
     with tab_ind:
         _render_tab_individual(ruta_raiz, colegios, config, catalogo)
     with tab_lote:

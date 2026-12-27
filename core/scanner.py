@@ -47,10 +47,42 @@ def listar_instituciones(ruta_raiz: str | Path) -> list[str]:
     )
 
 
+def es_ruta_dentro_de(ruta: Path, raiz: Path) -> bool:
+    """Verifica estrictamente que `ruta` resuelve dentro de `raiz` (prevención CWE-22)."""
+    try:
+        r_res = ruta.resolve()
+        base_res = raiz.resolve()
+        return r_res == base_res or r_res.is_relative_to(base_res)
+    except (OSError, ValueError):
+        return False
+
+
+def _segmento_valido(segmento: str) -> bool:
+    """Rechaza separadores de ruta, secuencias '..' o bytes nulos en nombres de carpeta."""
+    if not segmento or "\x00" in segmento:
+        return False
+    if segmento in (".", ".."):
+        return False
+    return "/" not in segmento and "\\" not in segmento
+
+
+def _resolver_subcarpeta_segura(raiz: Path, *segmentos: str) -> Path | None:
+    """Construye una subcarpeta dentro de `raiz` verificando que nunca escape del directorio base."""
+    actual = raiz
+    for seg in segmentos:
+        if not _segmento_valido(seg):
+            return None
+        actual = actual / seg
+    if not es_ruta_dentro_de(actual, raiz):
+        return None
+    return actual
+
+
 def listar_vigencias(ruta_raiz: str | Path, colegio: str) -> list[str]:
     """Lista los años de vigencia dentro de un colegio (más recientes primero)."""
-    carpeta = Path(ruta_raiz) / colegio
-    if not carpeta.exists() or not carpeta.is_dir():
+    raiz = Path(ruta_raiz)
+    carpeta = _resolver_subcarpeta_segura(raiz, colegio)
+    if carpeta is None or not carpeta.exists() or not carpeta.is_dir():
         return []
     dirs = [
         p.name
@@ -62,11 +94,12 @@ def listar_vigencias(ruta_raiz: str | Path, colegio: str) -> list[str]:
 
 def _encontrar_carpeta_contratos(ruta_raiz: str | Path, colegio: str, vigencia: str) -> Path | None:
     """Busca la subcarpeta 'Contratos' sin distinguir mayúsculas/minúsculas."""
-    base = Path(ruta_raiz) / colegio / vigencia
-    if not base.exists() or not base.is_dir():
+    raiz = Path(ruta_raiz)
+    base = _resolver_subcarpeta_segura(raiz, colegio, vigencia)
+    if base is None or not base.exists() or not base.is_dir():
         return None
     for p in base.iterdir():
-        if p.is_dir() and p.name.strip().lower() == "contratos":
+        if p.is_dir() and p.name.strip().lower() == "contratos" and es_ruta_dentro_de(p, raiz):
             return p
     return None
 
@@ -89,11 +122,14 @@ def listar_contratos(ruta_raiz: str | Path, colegio: str, vigencia: str) -> list
 def obtener_carpeta_contrato(
     ruta_raiz: str | Path, colegio: str, vigencia: str, contrato: str
 ) -> Path | None:
-    """Devuelve la ruta absoluta de la carpeta de un contrato específico."""
-    carpeta_contratos = _encontrar_carpeta_contratos(ruta_raiz, colegio, vigencia)
-    if not carpeta_contratos:
+    """Devuelve la ruta absoluta de la carpeta de un contrato específico dentro de `ruta_raiz`."""
+    raiz = Path(ruta_raiz)
+    carpeta_contratos = _encontrar_carpeta_contratos(raiz, colegio, vigencia)
+    if not carpeta_contratos or not _segmento_valido(contrato):
         return None
     objetivo = carpeta_contratos / contrato
+    if not es_ruta_dentro_de(objetivo, raiz):
+        return None
     return objetivo if objetivo.exists() and objetivo.is_dir() else None
 
 

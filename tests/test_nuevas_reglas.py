@@ -80,11 +80,16 @@ def run_tests() -> None:
     dir1.mkdir(parents=True, exist_ok=True)
 
     # Copiar #9, #10, #11, #13 (y 1ra+última o todas de #12)
+    cert_pub = (
+        "13 Certificacion publicacion.pdf"
+        if (MUESTRA_CONTRATO / "13 Certificacion publicacion.pdf").exists()
+        else "13 Certificación publicación.pdf"
+    )
     for nombre in (
         "9 Acta de recibido a satisfaccion.pdf",
         "10 Orden de pago.pdf",
         "11 Egreso.pdf",
-        "13 Certificación publicación.pdf",
+        cert_pub,
     ):
         shutil.copy2(MUESTRA_CONTRATO / nombre, dir1 / f"raw_{nombre}")
 
@@ -304,9 +309,14 @@ def run_tests() -> None:
     assert "14 Liberacion de saldos.pdf" not in falt5a, "Doc 14 es opcional y NO debe salir como faltante!"
     assert "2 Estudio previo.pdf" in falt5a
 
-    # Entrega 2: llegan 7 Acta inicio, 14 Liberacion de saldos (con páginas al revés!) y CDT.pdf en la MISMA carpeta
+    # Entrega 2: llegan 7 Acta inicio, 14 Liberacion de saldos (con páginas al revés!) y CDT/Otros en la MISMA carpeta
     shutil.copy2(MUESTRA_CONTRATO / "7 Acta inicio.pdf", dir5 / "entrega2_inicio.pdf")
-    shutil.copy2(MUESTRA_CONTRATO / "CDT.pdf", dir5 / "entrega2_cdt.pdf")
+    otros_src = (
+        MUESTRA_CONTRATO / "CDT.pdf"
+        if (MUESTRA_CONTRATO / "CDT.pdf").exists()
+        else MUESTRA_CONTRATO / "Otros documentos.pdf"
+    )
+    shutil.copy2(otros_src, dir5 / "entrega2_cdt.pdf")
     with fitz.open(MUESTRA_CONTRATO / "14 Liberacion de saldos.pdf") as src14:
         rev14 = fitz.open()
         rev14.insert_pdf(src14, from_page=1, to_page=1)
