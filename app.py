@@ -15,14 +15,20 @@ from core.config_manager import limpiar_ruta_usuario, load_catalog, load_config,
 from core.history_manager import cargar_historial, limpiar_historial
 from core.learning_manager import (
     cargar_aprendizaje,
+    cargar_aprendizaje_firmas,
+    eliminar_aprendizaje_firma,
     eliminar_correccion,
     exportar_aprendizaje_json,
     importar_aprendizaje_json,
     limpiar_aprendizaje,
+    limpiar_aprendizaje_firmas,
 )
 from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
 from core.pipeline import (
     cargar_reporte_desde_carpeta_organizada,
+    cargar_reporte_desde_ultimo_respaldo,
+    confirmar_firma_en_reporte,
+    obtener_ultimo_respaldo_carpeta,
     organizar_contrato,
     reorganizar_con_correcciones,
 )
@@ -697,23 +703,29 @@ def _render_panel_correccion(
     on_report_updated: Callable[[ContractReport], None],
     expandido_por_defecto: bool = False,
 ) -> None:
-    """Panel interactivo para reasignar páginas mal clasificadas, reordenar y enseñar al programa."""
-    if not report.paginas_clasificadas:
+    """Panel interactivo para reasignar páginas mal clasificadas, rescatar omitidas/originales y enseñar."""
+    if not report.paginas_clasificadas and not report.paginas_omitidas:
         return
 
     n_otros = sum(1 for _, clf in report.paginas_clasificadas if clf.doc_id == "otros_documentos")
+    n_omit = len(report.paginas_omitidas)
+    partes_tit: list[str] = []
+    if n_otros > 0:
+        partes_tit.append(f"{n_otros} pág. en Otros documentos")
+    if n_omit > 0:
+        partes_tit.append(f"{n_omit} pág. omitida(s)")
     titulo_exp = (
-        f"Corregir clasificación y enseñar ({n_otros} pág. en Otros documentos)"
-        if n_otros > 0
+        f"Corregir clasificación y enseñar ({' · '.join(partes_tit)})"
+        if partes_tit
         else "Corregir clasificación y enseñar al programa"
     )
 
     with st.expander(titulo_exp, expanded=expandido_por_defecto):
         st.caption(
-            "Si alguna página cayó en Otros documentos o en un documento equivocado, cámbiale el tipo aquí y "
-            "presiona Aplicar correcciones y reordenar. Para documentos que pueden ser varios (Actas de recibido, "
-            "Órdenes de pago y Egresos), el programa recalcula automáticamente la numeración (1, 2, 3, 4…) y "
-            "guarda lo aprendido para futuros contratos."
+            "Si alguna página cayó en Otros documentos, quedó en el documento equivocado o fue omitida, "
+            "cámbiale el tipo aquí y presiona Aplicar correcciones y reordenar. Para documentos múltiples "
+            "(Actas de recibido, Órdenes de pago y Egresos), el programa recalcula automáticamente la "
+            "numeración (1, 2, 3, 4…) y guarda lo aprendido para futuros contratos."
         )
 
         # Opciones de clasificación (1..14 + Otros documentos)
@@ -726,12 +738,14 @@ def _render_panel_correccion(
         doc_ids_ord = [o[0] for o in opciones_doc]
         doc_labels = {o[0]: o[1] for o in opciones_doc}
 
-        # Filtro de vista: por defecto Otros documentos si hay páginas ahí
+        # Filtro de vista + botón para rescatar todas las hojas del respaldo original
         archivos_presentes = sorted(
             set(report.paginas_por_archivo_final.values())
             | {clf.nombre_archivo for _, clf in report.paginas_clasificadas}
         )
         filtro_opts = []
+        if n_omit > 0:
+            filtro_opts.append(f"Páginas omitidas / descartadas ({n_omit} pág.)")
         if n_otros > 0:
             filtro_opts.append(f"Solo Otros documentos ({n_otros} pág.)")
         filtro_opts.append(f"Todas las páginas del contrato ({len(report.paginas_clasificadas)} pág.)")
@@ -739,56 +753,114 @@ def _render_panel_correccion(
             if arch != catalogo["otros_documentos"]["nombre_archivo"]:
                 filtro_opts.append(f"Archivo: {arch}")
 
-        filtro_sel = st.selectbox(
-            "Mostrar páginas de",
-            options=filtro_opts,
-            index=0,
-            key=f"corr_filtro_{contexto_key}",
-        )
-
-        if filtro_sel.startswith("Solo Otros documentos"):
-            items_visibles = [
-                (pg, clf) for pg, clf in report.paginas_clasificadas if clf.doc_id == "otros_documentos"
-            ]
-        elif filtro_sel.startswith("Archivo: "):
-            arch_obj = filtro_sel.removeprefix("Archivo: ")
-            items_visibles = [
-                (pg, clf)
-                for pg, clf in report.paginas_clasificadas
-                if report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo) == arch_obj
-            ]
-        else:
-            items_visibles = list(report.paginas_clasificadas)
-
-        if not items_visibles:
-            st.info("No hay páginas para mostrar con este filtro.")
-            return
+        tiene_respaldo = obtener_ultimo_respaldo_carpeta(Path(report.carpeta_contrato)) is not None
+        f_col1, f_col2 = st.columns([3.2, 2.0])
+        with f_col1:
+            filtro_sel = st.selectbox(
+                "Mostrar páginas de",
+                options=filtro_opts,
+                index=0,
+                key=f"corr_filtro_{contexto_key}",
+            )
+        with f_col2:
+            if tiene_respaldo:
+                st.markdown('<div style="height:26px;"></div>', unsafe_allow_html=True)
+                if st.button(
+                    "Cargar páginas del respaldo original",
+                    width="stretch",
+                    key=f"corr_load_orig_{contexto_key}",
+                    help="Lee todas las páginas del último respaldo en _originales/ para rescatar cualquier hoja que haya faltado.",
+                ):
+                    with st.spinner("Cargando todas las páginas del último respaldo original…"):
+                        rep_resp = cargar_reporte_desde_ultimo_respaldo(
+                            carpeta_contrato=Path(report.carpeta_contrato),
+                            config=config,
+                            catalogo=catalogo,
+                            colegio_esperado=report.validacion_contexto.colegio_esperado,
+                            vigencia_esperada=report.validacion_contexto.vigencia_esperada,
+                            contrato_esperado=report.validacion_contexto.contrato_esperado,
+                        )
+                    if rep_resp is not None:
+                        on_report_updated(rep_resp)
+                        st.session_state[f"corr_ok_msg_{contexto_key}"] = (
+                            f"Se cargaron las {rep_resp.total_paginas_entrada} páginas del respaldo original. "
+                            "Reasigna la hoja faltante y haz clic en Aplicar correcciones y reordenar."
+                        )
+                        st.rerun()
 
         correcciones_sel: dict[int, str] = {}
-        cols = st.columns(2)
-        for idx, (pg, clf) in enumerate(items_visibles):
-            arch_actual = report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo)
-            with cols[idx % 2]:
-                with st.container(border=True):
-                    st.markdown(
-                        f"**Pág. #{pg.global_index + 1}** &nbsp; {_badge_html(arch_actual, 'muted')}",
-                        unsafe_allow_html=True,
-                    )
-                    st.caption(f"Origen: {pg.source_pdf.name} (pág. {pg.source_page_index + 1}) · Método: {clf.metodo}")
-                    mini = _miniatura_pagina_bytes(pg.image_bgr)
-                    if mini:
-                        st.image(mini, width="stretch")
-                    idx_actual = doc_ids_ord.index(clf.doc_id) if clf.doc_id in doc_ids_ord else len(doc_ids_ord) - 1
-                    nuevo_id = st.selectbox(
-                        "Clasificar como",
-                        options=doc_ids_ord,
-                        index=idx_actual,
-                        format_func=lambda x: doc_labels.get(x, x),
-                        filter_mode="contains",
-                        key=f"corr_pg_{contexto_key}_{report.fecha_proceso}_{pg.global_index}",
-                    )
-                    if nuevo_id != clf.doc_id:
-                        correcciones_sel[pg.global_index] = nuevo_id
+
+        if filtro_sel.startswith("Páginas omitidas"):
+            cols = st.columns(2)
+            opciones_rescate = ["__omitida__"] + doc_ids_ord
+            for idx, (pg_om, motivo_om) in enumerate(report.paginas_omitidas):
+                with cols[idx % 2]:
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**Pág. #{pg_om.global_index + 1}** &nbsp; {_badge_html('Omitida', 'warn')}",
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(
+                            f"Origen: {pg_om.source_pdf.name} (pág. {pg_om.source_page_index + 1}) · {motivo_om}"
+                        )
+                        mini = _miniatura_pagina_bytes(pg_om.image_bgr)
+                        if mini:
+                            st.image(mini, width="stretch")
+                        rescate_id = st.selectbox(
+                            "Rescatar y clasificar como",
+                            options=opciones_rescate,
+                            index=0,
+                            format_func=lambda x: "Dejar omitida" if x == "__omitida__" else doc_labels.get(x, x),
+                            filter_mode="contains",
+                            key=f"corr_om_{contexto_key}_{report.fecha_proceso}_{pg_om.global_index}",
+                        )
+                        if rescate_id != "__omitida__":
+                            correcciones_sel[pg_om.global_index] = rescate_id
+        else:
+            if filtro_sel.startswith("Solo Otros documentos"):
+                items_visibles = [
+                    (pg, clf) for pg, clf in report.paginas_clasificadas if clf.doc_id == "otros_documentos"
+                ]
+            elif filtro_sel.startswith("Archivo: "):
+                arch_obj = filtro_sel.removeprefix("Archivo: ")
+                items_visibles = [
+                    (pg, clf)
+                    for pg, clf in report.paginas_clasificadas
+                    if report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo) == arch_obj
+                ]
+            else:
+                items_visibles = list(report.paginas_clasificadas)
+
+            if not items_visibles:
+                st.info("No hay páginas para mostrar con este filtro.")
+                return
+
+            cols = st.columns(2)
+            for idx, (pg, clf) in enumerate(items_visibles):
+                arch_actual = report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo)
+                with cols[idx % 2]:
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**Pág. #{pg.global_index + 1}** &nbsp; {_badge_html(arch_actual, 'muted')}",
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(
+                            f"Origen: {pg.source_pdf.name} (pág. {pg.source_page_index + 1}) · Método: {clf.metodo}"
+                        )
+                        mini = _miniatura_pagina_bytes(pg.image_bgr)
+                        if mini:
+                            st.image(mini, width="stretch")
+                        idx_actual = doc_ids_ord.index(clf.doc_id) if clf.doc_id in doc_ids_ord else len(doc_ids_ord) - 1
+                        nuevo_id = st.selectbox(
+                            "Clasificar como",
+                            options=doc_ids_ord,
+                            index=idx_actual,
+                            format_func=lambda x: doc_labels.get(x, x),
+                            filter_mode="contains",
+                            key=f"corr_pg_{contexto_key}_{report.fecha_proceso}_{pg.global_index}",
+                        )
+                        if nuevo_id != clf.doc_id:
+                            correcciones_sel[pg.global_index] = nuevo_id
 
         c_chk, c_btn = st.columns([3, 2])
         with c_chk:
@@ -947,7 +1019,7 @@ def _mostrar_reporte(
             '<div class="erp-section-title">Revisión visual de firmas pendientes</div>',
             unsafe_allow_html=True,
         )
-        for f in report.alertas_firmas:
+        for idx_f, f in enumerate(report.alertas_firmas):
             with st.container(border=True):
                 col_txt, col_img = st.columns([2, 1])
                 with col_txt:
@@ -959,6 +1031,39 @@ def _mostrar_reporte(
                         unsafe_allow_html=True,
                     )
                     st.caption(f.detalle)
+
+                    if on_report_updated is not None:
+                        sig_key = f"sig_conf_{contexto_key}_{report.fecha_proceso}_{idx_f}_{f.doc_id}_{f.rol}"
+                        etq_manual = st.text_input(
+                            "Etiqueta de cargo impresa debajo de la firma (opcional, para aprender)",
+                            value="",
+                            placeholder="Ej. REPRESENTANTE LEGAL - CONTRATISTA…",
+                            key=f"{sig_key}_etq",
+                        )
+                        sc1, sc2 = st.columns([1.4, 1.3])
+                        with sc1:
+                            ap_firma_chk = st.checkbox(
+                                "Añadir al aprendizaje de firmas",
+                                value=True,
+                                key=f"{sig_key}_ap",
+                            )
+                        with sc2:
+                            if st.button(
+                                "Confirmar que sí está firmada",
+                                width="stretch",
+                                key=f"{sig_key}_btn",
+                            ):
+                                rep_upd, msg_sig = confirmar_firma_en_reporte(
+                                    report=report,
+                                    doc_archivo=f.doc_archivo,
+                                    rol=f.rol,
+                                    pagina_documento=f.pagina_documento,
+                                    etiqueta_manual=etq_manual,
+                                    ensenar=ap_firma_chk,
+                                )
+                                on_report_updated(rep_upd)
+                                st.session_state[f"corr_ok_msg_{contexto_key}"] = msg_sig
+                                st.rerun()
                 with col_img:
                     if f.recorte_png:
                         st.image(
@@ -1758,14 +1863,17 @@ def main() -> None:
         st.divider()
         st.subheader("Aprendizaje local")
         reglas_ap = cargar_aprendizaje()
-        st.caption(f"Reglas enseñadas guardadas: **{len(reglas_ap)}** (en `aprendizaje.json`).")
+        reglas_firmas_ap = cargar_aprendizaje_firmas()
+        st.caption(
+            f"Clasificación: **{len(reglas_ap)}** regla(s) · Firmas: **{len(reglas_firmas_ap)}** regla(s)."
+        )
         if reglas_ap:
-            with st.expander(f"Ver o borrar reglas aprendidas ({len(reglas_ap)})"):
+            with st.expander(f"Reglas de clasificación ({len(reglas_ap)})"):
                 for reg in reglas_ap[:40]:
                     rid = str(reg.get("id", ""))
                     st.markdown(
                         f"**{_esc(reg.get('doc_nombre', reg.get('doc_id', '')))}** "
-                        f"({ _esc(reg.get('colegio') or 'General') })",
+                        f"({_esc(reg.get('colegio') or 'General')})",
                         unsafe_allow_html=True,
                     )
                     st.caption(f"{reg.get('fecha', '')} · {reg.get('titulo_preview', '')}")
@@ -1773,13 +1881,29 @@ def main() -> None:
                         eliminar_correccion(rid)
                         st.rerun()
 
-            st.download_button(
-                "Exportar aprendizaje (JSON)",
-                data=exportar_aprendizaje_json().encode("utf-8"),
-                file_name="aprendizaje_contratos.json",
-                mime="application/json",
-                width="stretch",
-            )
+        if reglas_firmas_ap:
+            with st.expander(f"Reglas de firmas ({len(reglas_firmas_ap)})"):
+                for rf in reglas_firmas_ap[:40]:
+                    rfid = str(rf.get("id", ""))
+                    etqs_txt = ", ".join(rf.get("etiquetas", [])) or "Sensibilidad tinta"
+                    st.markdown(
+                        f"**{_esc(rf.get('rol', ''))}** ({_esc(rf.get('colegio') or 'General')})",
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(f"{rf.get('fecha', '')} · {etqs_txt}")
+                    if st.button("Borrar regla", key=f"apf_del_{rfid}", width="stretch"):
+                        eliminar_aprendizaje_firma(rfid)
+                        st.rerun()
+
+        if reglas_ap or reglas_firmas_ap:
+            if reglas_ap:
+                st.download_button(
+                    "Exportar aprendizaje (JSON)",
+                    data=exportar_aprendizaje_json().encode("utf-8"),
+                    file_name="aprendizaje_contratos.json",
+                    mime="application/json",
+                    width="stretch",
+                )
             if not st.session_state.get("confirm_limpiar_ap", False):
                 if st.button("Borrar todo lo aprendido", width="stretch", key="ap_btn_clear"):
                     st.session_state["confirm_limpiar_ap"] = True
@@ -1789,6 +1913,7 @@ def main() -> None:
                 with ca1:
                     if st.button("Confirmar", type="primary", width="stretch", key="ap_btn_clear_yes"):
                         limpiar_aprendizaje()
+                        limpiar_aprendizaje_firmas()
                         st.session_state["confirm_limpiar_ap"] = False
                         st.rerun()
                 with ca2:

@@ -500,15 +500,32 @@ def _calidad_candidato_pagina(
     return (firmas_ok, len(clf.secciones_encontradas), leg[0], leg[1], leg[2], leg[3])
 
 
+def _compact_cuerpo_sin_membrete(page: PageInfo) -> str:
+    """Extrae el texto compacto del cuerpo (bajo el 22% superior) ignorando membretes repetidos."""
+    if page.boxes and page.height > 0:
+        limite = page.height * 0.22
+        txt = " ".join(b.text for b in page.boxes if b.cy > limite)
+        comp = compact_normalize(txt)
+        if len(comp) >= 30:
+            return comp
+    full = compact_normalize(page.full_text)
+    tit = compact_normalize(page.title_text)
+    if tit and full.startswith(tit) and len(full) - len(tit) >= 30:
+        return full[len(tit) :]
+    return full
+
+
 def deduplicar_paginas_documento(
     doc_spec: dict[str, Any],
     items: list[tuple[PageInfo, ClassificationResult]],
+    omitidas_out: list[tuple[PageInfo, str]] | None = None,
 ) -> tuple[list[tuple[PageInfo, ClassificationResult]], list[str]]:
     """
     Cuando en una segunda entrega el colegio reenvía documentos repetidos:
-    - Detecta copias duplicadas de la misma página lógica.
-    - Conserva SIEMPRE la versión más completa (más firmas válidas / más secciones)
-      y, en empate, la más legible.
+    - Detecta copias duplicadas reales de la misma página lógica comparando el cuerpo sin membrete.
+    - Nunca descarta dos páginas distintas del mismo PDF (salvo copia prácticamente idéntica >= 0.95).
+    - Conserva SIEMPRE la versión más completa (más firmas válidas / más secciones) y más legible.
+    - Registra cualquier página descartada en `omitidas_out` para poder rescatarla visualmente si hace falta.
     """
     if len(items) <= 1:
         return items, []
@@ -520,6 +537,10 @@ def deduplicar_paginas_documento(
     # Caso 1: Documento de 1 sola página (ej. 1 CDP, 5 RP, 7 Acta inicio, 13 Certificacion publicacion)
     if pmax == 1:
         mejor = max(items, key=lambda it: _calidad_candidato_pagina(it, doc_spec, evaluar_firmas=True))
+        if omitidas_out is not None:
+            for it in items:
+                if it is not mejor:
+                    omitidas_out.append((it[0], f"Descartada como copia de {nombre_arch}"))
         advertencias.append(
             f"Se detectaron {len(items)} versiones de '{nombre_arch}'; "
             "se conservó automáticamente la versión más completa y legible."
@@ -528,30 +549,44 @@ def deduplicar_paginas_documento(
 
     # Caso 2: Documento multipágina (2 Estudio previo, 3 Resolucion, 4 Contrato, 6 Designacion, 8 Informe, 12 Liquidacion, 14 Liberacion)
     clusters: list[list[tuple[PageInfo, ClassificationResult]]] = []
-    compacts_cluster: list[str] = []
+    cuerpos_cluster: list[str] = []
 
     for item in items:
         page, clf = item
-        comp = compact_normalize(page.full_text)
+        cuerpo = _compact_cuerpo_sin_membrete(page)
         secs_t = tuple(clf.secciones_encontradas)
+
+        # Nunca descartar por deduplicación una página rescatada/corregida explícitamente por el usuario
+        if clf.metodo == "correccion_usuario":
+            clusters.append([item])
+            cuerpos_cluster.append(cuerpo)
+            continue
 
         asignado = False
         for idx_c, cluster in enumerate(clusters):
-            _, ref_clf = cluster[0]
+            ref_page, ref_clf = cluster[0]
+            if ref_clf.metodo == "correccion_usuario":
+                continue
             ref_secs = tuple(ref_clf.secciones_encontradas)
-            sim = _similitud_texto(comp, compacts_cluster[idx_c])
+            sim_cuerpo = _similitud_texto(cuerpo, cuerpos_cluster[idx_c])
+            mismo_archivo = page.source_pdf == ref_page.source_pdf
 
-            mismas_secciones = bool(secs_t) and secs_t == ref_secs and sim >= 0.40
-            muy_similar = sim >= 0.72
+            if mismo_archivo:
+                # Dentro del mismo PDF, dos páginas distintas de un contrato comparten vocabulario;
+                # solo deduplicar si el cuerpo es prácticamente idéntico (escaneo duplicado real).
+                es_duplicada = sim_cuerpo >= 0.95
+            else:
+                mismas_secciones = bool(secs_t) and secs_t == ref_secs and sim_cuerpo >= 0.78
+                es_duplicada = sim_cuerpo >= 0.85 or mismas_secciones
 
-            if mismas_secciones or muy_similar:
+            if es_duplicada:
                 cluster.append(item)
                 asignado = True
                 break
 
         if not asignado:
             clusters.append([item])
-            compacts_cluster.append(comp)
+            cuerpos_cluster.append(cuerpo)
 
     ganadores: list[tuple[PageInfo, ClassificationResult]] = []
     duplicadas_quitadas = 0
@@ -562,6 +597,10 @@ def deduplicar_paginas_documento(
             mejor = max(cluster, key=lambda it: _calidad_candidato_pagina(it, doc_spec, evaluar_firmas=True))
             ganadores.append(mejor)
             duplicadas_quitadas += len(cluster) - 1
+            if omitidas_out is not None:
+                for it in cluster:
+                    if it is not mejor:
+                        omitidas_out.append((it[0], f"Descartada como copia de {nombre_arch}"))
 
     if duplicadas_quitadas > 0:
         advertencias.append(
@@ -574,6 +613,7 @@ def deduplicar_paginas_documento(
 
 def deduplicar_otros_documentos(
     items: list[tuple[PageInfo, ClassificationResult]],
+    omitidas_out: list[tuple[PageInfo, str]] | None = None,
 ) -> tuple[list[tuple[PageInfo, ClassificationResult]], list[str]]:
     """Evita duplicar hojas idénticas en Otros documentos.pdf al re-ejecutar una carpeta."""
     if len(items) <= 1:
@@ -583,10 +623,11 @@ def deduplicar_otros_documentos(
     compacts: list[str] = []
 
     for item in items:
-        comp = compact_normalize(item[0].full_text)
+        comp = _compact_cuerpo_sin_membrete(item[0])
         asignado = False
         for idx_c, cluster in enumerate(clusters):
-            if comp and compacts[idx_c] and _similitud_texto(comp, compacts[idx_c]) >= 0.88:
+            umbral = 0.95 if item[0].source_pdf == cluster[0][0].source_pdf else 0.88
+            if comp and compacts[idx_c] and _similitud_texto(comp, compacts[idx_c]) >= umbral:
                 cluster.append(item)
                 asignado = True
                 break
@@ -603,6 +644,10 @@ def deduplicar_otros_documentos(
             mejor = max(cluster, key=lambda it: _puntaje_legibilidad_pagina(it[0]))
             ganadores.append(mejor)
             omitidas += len(cluster) - 1
+            if omitidas_out is not None:
+                for it in cluster:
+                    if it is not mejor:
+                        omitidas_out.append((it[0], "Descartada como copia en Otros documentos.pdf"))
 
     advs = (
         [f"Se omitieron {omitidas} página(s) repetida(s) en 'Otros documentos.pdf' conservando la versión más legible."]

@@ -376,7 +376,15 @@
         },
         {
           "rol": "CONTRATISTA",
-          "etiquetas": ["CONTRATISTA"],
+          "etiquetas": [
+            "CONTRATISTA",
+            "REPRESENTANTE LEGAL - CONTRATISTA",
+            "REPRESENTANTE LEGAL CONTRATISTA",
+            "REPRESENTANTE LEGAL / CONTRATISTA",
+            "EL CONTRATISTA",
+            "LA CONTRATISTA",
+            "REPRESENTANTE LEGAL"
+          ],
           "obligatoria": true,
           "en_pagina": "ultima"
         }
@@ -506,7 +514,15 @@
         },
         {
           "rol": "CONTRATISTA",
-          "etiquetas": ["CONTRATISTA"],
+          "etiquetas": [
+            "CONTRATISTA",
+            "REPRESENTANTE LEGAL - CONTRATISTA",
+            "REPRESENTANTE LEGAL CONTRATISTA",
+            "REPRESENTANTE LEGAL / CONTRATISTA",
+            "EL CONTRATISTA",
+            "LA CONTRATISTA",
+            "REPRESENTANTE LEGAL"
+          ],
           "obligatoria": true,
           "en_pagina": "ultima"
         }
@@ -681,7 +697,15 @@
         },
         {
           "rol": "CONTRATISTA",
-          "etiquetas": ["CONTRATISTA"],
+          "etiquetas": [
+            "CONTRATISTA",
+            "REPRESENTANTE LEGAL - CONTRATISTA",
+            "REPRESENTANTE LEGAL CONTRATISTA",
+            "REPRESENTANTE LEGAL / CONTRATISTA",
+            "EL CONTRATISTA",
+            "LA CONTRATISTA",
+            "REPRESENTANTE LEGAL"
+          ],
           "obligatoria": true,
           "en_pagina": "ultima"
         }
@@ -736,7 +760,15 @@
         },
         {
           "rol": "CONTRATISTA",
-          "etiquetas": ["CONTRATISTA"],
+          "etiquetas": [
+            "CONTRATISTA",
+            "REPRESENTANTE LEGAL - CONTRATISTA",
+            "REPRESENTANTE LEGAL CONTRATISTA",
+            "REPRESENTANTE LEGAL / CONTRATISTA",
+            "EL CONTRATISTA",
+            "LA CONTRATISTA",
+            "REPRESENTANTE LEGAL"
+          ],
           "obligatoria": true,
           "en_pagina": "ultima"
         }
@@ -828,7 +860,15 @@
         },
         {
           "rol": "CONTRATISTA",
-          "etiquetas": ["CONTRATISTA"],
+          "etiquetas": [
+            "CONTRATISTA",
+            "REPRESENTANTE LEGAL - CONTRATISTA",
+            "REPRESENTANTE LEGAL CONTRATISTA",
+            "REPRESENTANTE LEGAL / CONTRATISTA",
+            "EL CONTRATISTA",
+            "LA CONTRATISTA",
+            "REPRESENTANTE LEGAL"
+          ],
           "obligatoria": true,
           "en_pagina": "ultima"
         }

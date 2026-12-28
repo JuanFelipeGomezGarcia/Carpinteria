@@ -22,7 +22,9 @@ from core.config_manager import BASE_DIR
 from core.pdf_processor import PageInfo, compact_normalize, normalize_text
 
 APRENDIZAJE_PATH = BASE_DIR / "aprendizaje.json"
+APRENDIZAJE_FIRMAS_PATH = BASE_DIR / "aprendizaje_firmas.json"
 MAX_EJEMPLARES = 300
+MAX_REGLAS_FIRMAS = 150
 
 # Palabras demasiado genéricas que no ayudan a distinguir un tipo de documento de otro
 STOPWORDS_DOC = {
@@ -388,3 +390,180 @@ def importar_aprendizaje_json(
     if agregados > 0:
         guardar_aprendizaje(actuales, ruta)
     return True, f"Se importaron {agregados} regla(s) nueva(s) de aprendizaje.", agregados
+
+
+# =============================================================================
+# Aprendizaje seguro de firmas (etiquetas de cargo + umbral de tinta tenue)
+# NUNCA aprende a marcar espacios en blanco (0 px) como firmados.
+# =============================================================================
+_CACHE_FIRMAS_MTIME: float | None = None
+_CACHE_FIRMAS_DATA: list[dict[str, Any]] = []
+
+
+def cargar_aprendizaje_firmas(ruta: Path = APRENDIZAJE_FIRMAS_PATH) -> list[dict[str, Any]]:
+    """Carga aprendizaje_firmas.json con caché por mtime."""
+    global _CACHE_FIRMAS_MTIME, _CACHE_FIRMAS_DATA
+    if not ruta.exists():
+        if ruta == APRENDIZAJE_FIRMAS_PATH:
+            _CACHE_FIRMAS_MTIME = None
+            _CACHE_FIRMAS_DATA = []
+        return []
+    try:
+        mtime = ruta.stat().st_mtime
+        if ruta == APRENDIZAJE_FIRMAS_PATH and _CACHE_FIRMAS_MTIME == mtime:
+            return list(_CACHE_FIRMAS_DATA)
+        data = json.loads(ruta.read_text(encoding="utf-8"))
+        reglas = data if isinstance(data, list) else []
+        if ruta == APRENDIZAJE_FIRMAS_PATH:
+            _CACHE_FIRMAS_MTIME = mtime
+            _CACHE_FIRMAS_DATA = reglas
+        return list(reglas)
+    except Exception:
+        return []
+
+
+def guardar_aprendizaje_firmas(
+    reglas: list[dict[str, Any]], ruta: Path = APRENDIZAJE_FIRMAS_PATH
+) -> None:
+    """Guarda aprendizaje_firmas.json (ignorado por Git y conservado al actualizar)."""
+    global _CACHE_FIRMAS_MTIME, _CACHE_FIRMAS_DATA
+    recortadas = reglas[:MAX_REGLAS_FIRMAS]
+    ruta.write_text(json.dumps(recortadas, indent=2, ensure_ascii=False), encoding="utf-8")
+    if ruta == APRENDIZAJE_FIRMAS_PATH:
+        _CACHE_FIRMAS_MTIME = ruta.stat().st_mtime
+        _CACHE_FIRMAS_DATA = list(recortadas)
+
+
+def registrar_aprendizaje_firma(
+    rol: str,
+    doc_id: str,
+    colegio: str = "",
+    etiquetas_nuevas: list[str] | None = None,
+    pixeles_tinta: int = 0,
+    ruta: Path = APRENDIZAJE_FIRMAS_PATH,
+) -> tuple[dict[str, Any] | None, str]:
+    """
+    Guarda en `aprendizaje_firmas.json` lo útil de una firma confirmada manualmente:
+    - Etiquetas de cargo nuevas detectadas o indicadas por la usuaria (ej. 'PROVEEDOR',
+      'REPRESENTANTE LEGAL - CONTRATISTA') para ubicar el bloque de firma en futuros contratos.
+    - Si había tinta pálida detectable (>= 55 px), ajusta un umbral más sensible (piso >= 65 px)
+      para ese colegio y documento. NUNCA permite aprobar espacios vacíos (0 px).
+    """
+    rol_norm = normalize_text(rol)
+    col_norm = compact_normalize(colegio) if colegio else ""
+
+    etq_limpias: list[str] = []
+    for e in etiquetas_nuevas or []:
+        en = normalize_text(e)
+        if en and 4 <= len(en) <= 60 and en not in etq_limpias:
+            etq_limpias.append(en)
+
+    umbral_tinta: int | None = None
+    if pixeles_tinta >= 55:
+        umbral_tinta = max(65, min(180, int(pixeles_tinta * 0.80)))
+
+    if not etq_limpias and umbral_tinta is None:
+        return (
+            None,
+            "Firma confirmada en este contrato (no se guardó regla automática porque la zona tenía muy poca tinta y sin etiqueta nueva; así evitamos falsos positivos si mañana falta una firma real).",
+        )
+
+    reglas = cargar_aprendizaje_firmas(ruta)
+    # Actualizar si ya existe una regla para la misma combinación (colegio, doc_id, rol)
+    existente = None
+    for reg in reglas:
+        if (
+            reg.get("rol") == rol_norm
+            and reg.get("doc_id") == doc_id
+            and reg.get("colegio_norm", "") == col_norm
+        ):
+            existente = reg
+            break
+
+    if existente is not None:
+        prev_etqs = list(existente.get("etiquetas", []))
+        for e in etq_limpias:
+            if e not in prev_etqs:
+                prev_etqs.append(e)
+        existente["etiquetas"] = prev_etqs[:15]
+        if umbral_tinta is not None:
+            prev_u = existente.get("umbral_tinta_px")
+            existente["umbral_tinta_px"] = min(prev_u, umbral_tinta) if isinstance(prev_u, int) else umbral_tinta
+        existente["fecha"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        guardar_aprendizaje_firmas(reglas, ruta)
+        regla_final = existente
+    else:
+        regla_final = {
+            "id": uuid.uuid4().hex[:10],
+            "fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "rol": rol_norm,
+            "doc_id": doc_id,
+            "colegio": colegio.strip(),
+            "colegio_norm": col_norm,
+            "etiquetas": etq_limpias[:15],
+            "umbral_tinta_px": umbral_tinta,
+        }
+        reglas.insert(0, regla_final)
+        guardar_aprendizaje_firmas(reglas, ruta)
+
+    partes: list[str] = []
+    if etq_limpias:
+        partes.append(f"etiqueta(s): {', '.join(etq_limpias[:3])}")
+    if umbral_tinta is not None:
+        partes.append(f"sensibilidad de tinta tenue ({umbral_tinta} px)")
+    return regla_final, f"Aprendizaje de firmas actualizado ({'; '.join(partes)})."
+
+
+def obtener_etiquetas_aprendidas_firma(
+    rol: str,
+    doc_id: str,
+    colegio: str = "",
+    ruta: Path = APRENDIZAJE_FIRMAS_PATH,
+) -> list[str]:
+    """Devuelve etiquetas de cargo aprendidas para un rol (válidas para todos los colegios)."""
+    rol_norm = normalize_text(rol)
+    _ = doc_id
+    _ = colegio
+    out: list[str] = []
+    for reg in cargar_aprendizaje_firmas(ruta):
+        if reg.get("rol") != rol_norm:
+            continue
+        for e in reg.get("etiquetas", []):
+            if isinstance(e, str) and e and e not in out:
+                out.append(e)
+    return out
+
+
+def obtener_umbral_tinta_aprendido(
+    rol: str,
+    doc_id: str,
+    colegio: str = "",
+    ruta: Path = APRENDIZAJE_FIRMAS_PATH,
+) -> int | None:
+    """Devuelve el umbral de tinta aprendido para (colegio, doc_id, rol), o None si no aplica."""
+    rol_norm = normalize_text(rol)
+    col_norm = compact_normalize(colegio) if colegio else ""
+    candidatos: list[int] = []
+    for reg in cargar_aprendizaje_firmas(ruta):
+        if reg.get("rol") != rol_norm or reg.get("doc_id") != doc_id:
+            continue
+        reg_col = str(reg.get("colegio_norm", ""))
+        if reg_col and col_norm and reg_col != col_norm:
+            continue
+        u = reg.get("umbral_tinta_px")
+        if isinstance(u, int) and u >= 65:
+            candidatos.append(u)
+    return min(candidatos) if candidatos else None
+
+
+def eliminar_aprendizaje_firma(regla_id: str, ruta: Path = APRENDIZAJE_FIRMAS_PATH) -> bool:
+    reglas = cargar_aprendizaje_firmas(ruta)
+    nuevas = [r for r in reglas if r.get("id") != regla_id]
+    if len(nuevas) == len(reglas):
+        return False
+    guardar_aprendizaje_firmas(nuevas, ruta)
+    return True
+
+
+def limpiar_aprendizaje_firmas(ruta: Path = APRENDIZAJE_FIRMAS_PATH) -> None:
+    guardar_aprendizaje_firmas([], ruta)

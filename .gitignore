@@ -11,6 +11,7 @@ __pycache__/
 config.json
 historial.json
 aprendizaje.json
+aprendizaje_firmas.json
 .env
 
 # Protección de privacidad: NUNCA subir documentos reales ni muestras con datos de colegios

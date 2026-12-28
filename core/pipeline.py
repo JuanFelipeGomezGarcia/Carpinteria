@@ -22,7 +22,12 @@ from core.classifier import (
     reverificar_secciones_faltantes_con_rapidocr,
 )
 from core.history_manager import registrar_en_historial
-from core.learning_manager import registrar_correccion
+from core.learning_manager import (
+    obtener_etiquetas_aprendidas_firma,
+    obtener_umbral_tinta_aprendido,
+    registrar_aprendizaje_firma,
+    registrar_correccion,
+)
 from core.ollama_fallback import (
     clasificar_pagina_con_ollama,
     verificar_conexion_ollama,
@@ -260,6 +265,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
     archivos_a_generar: list[tuple[str, str, list[tuple[PageInfo, ClassificationResult]]]] = []
     paginas_por_archivo_final: dict[int, str] = {}
+    paginas_omitidas: list[tuple[PageInfo, str]] = []
     num_carpeta = 0
 
     for doc_spec in catalogo["documentos"]:
@@ -274,7 +280,9 @@ def _ensamblar_y_auditar_desde_clasificaciones(
             instancias_raw, advs = dividir_instancias_multiples(doc_spec, raw_items)
             advertencias_generales.extend(advs)
         else:
-            dedup_items, advs = deduplicar_paginas_documento(doc_spec, raw_items)
+            dedup_items, advs = deduplicar_paginas_documento(
+                doc_spec, raw_items, omitidas_out=paginas_omitidas
+            )
             advertencias_generales.extend(advs)
             ordenados = ordenar_paginas_documento(dedup_items)
             instancias_raw = [(doc_spec["nombre_archivo"], ordenados)]
@@ -294,7 +302,9 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     # Agrupar y deduplicar Otros documentos.pdf
     otros_id = catalogo["otros_documentos"]["id"]
     otros_raw = sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index)
-    otros_items, advs_otros = deduplicar_otros_documentos(otros_raw)
+    otros_items, advs_otros = deduplicar_otros_documentos(
+        otros_raw, omitidas_out=paginas_omitidas
+    )
     advertencias_generales.extend(advs_otros)
     if otros_items:
         otros_arch = catalogo["otros_documentos"]["nombre_archivo"]
@@ -321,6 +331,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     llamadas_ollama_firmas = 0
     auditorias: list[Any] = []
 
+    colegio_ctx = str(getattr(validacion_ctx, "colegio_esperado", "") or "")
     for doc_spec in catalogo["documentos"]:
         doc_id = doc_spec["id"]
         instancias = instancias_por_doc.get(doc_id, [])
@@ -333,12 +344,17 @@ def _ensamblar_y_auditar_desde_clasificaciones(
             num_pag_doc = len(inst_items)
 
             for firma_spec in doc_spec.get("firmas", []):
+                rol_f = str(firma_spec["rol"])
+                etq_ap = obtener_etiquetas_aprendidas_firma(rol_f, doc_id, colegio=colegio_ctx)
+                umb_ap = obtener_umbral_tinta_aprendido(rol_f, doc_id, colegio=colegio_ctx)
                 sig_res = verificar_firma_en_pagina(
                     page=ultima_pagina_info,
                     doc_id=doc_id,
                     doc_archivo=nombre_arch,
                     firma_spec=firma_spec,
                     pagina_documento=num_pag_doc,
+                    etiquetas_extra=etq_ap,
+                    umbral_tinta_personalizado=umb_ap,
                 )
                 if sig_res.estado == "DUDOSO" and ollama_activo and ollama_para_firmas:
                     notificar(
@@ -390,6 +406,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
         advertencias_generales=advertencias_generales,
         paginas_clasificadas=list(clasificadas),
         paginas_por_archivo_final=paginas_por_archivo_final,
+        paginas_omitidas=paginas_omitidas,
     )
 
     # Registrar en historial ligero local (meramente informativo, no cambia estado de carpetas)
@@ -621,6 +638,9 @@ def cargar_reporte_desde_carpeta_organizada(
                 continue
             ultima_pag, _ = inst_items[-1]
             for firma_spec in doc_spec.get("firmas", []):
+                rol_f = str(firma_spec["rol"])
+                etq_ap = obtener_etiquetas_aprendidas_firma(rol_f, did, colegio=colegio_esperado or "")
+                umb_ap = obtener_umbral_tinta_aprendido(rol_f, did, colegio=colegio_esperado or "")
                 firmas_doc.append(
                     verificar_firma_en_pagina(
                         page=ultima_pag,
@@ -628,6 +648,8 @@ def cargar_reporte_desde_carpeta_organizada(
                         doc_archivo=nombre_arch,
                         firma_spec=firma_spec,
                         pagina_documento=len(inst_items),
+                        etiquetas_extra=etq_ap,
+                        umbral_tinta_personalizado=umb_ap,
                     )
                 )
         reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
@@ -687,9 +709,11 @@ def reorganizar_con_correcciones(
     _asegurar_fuentes_respaldadas(carpeta_contrato, report.paginas_clasificadas)
     colegio = report.validacion_contexto.colegio_esperado or ""
     nuevas_clasif: list[tuple[PageInfo, ClassificationResult]] = []
+    indices_presentes: set[int] = set()
     aprendidas = 0
 
     for page, clf in report.paginas_clasificadas:
+        indices_presentes.add(page.global_index)
         nuevo_doc_id = correcciones.get(page.global_index)
         if nuevo_doc_id and nuevo_doc_id != clf.doc_id:
             nuevo_clf = _construir_resultado_por_id(
@@ -713,6 +737,33 @@ def reorganizar_con_correcciones(
             nuevas_clasif.append((page, nuevo_clf))
         else:
             nuevas_clasif.append((page, clf))
+
+    # También permitir rescatar páginas que estaban en `paginas_omitidas`
+    for page_om, motivo_om in report.paginas_omitidas:
+        if page_om.global_index in indices_presentes:
+            continue
+        nuevo_doc_id = correcciones.get(page_om.global_index)
+        if nuevo_doc_id:
+            nuevo_clf = _construir_resultado_por_id(
+                page=page_om,
+                doc_id=nuevo_doc_id,
+                catalogo=catalogo,
+                confianza=1.0,
+                metodo="correccion_usuario",
+                razon=f"Página rescatada manualmente ({motivo_om})",
+                dudosa=False,
+            )
+            if ensenar:
+                registrar_correccion(
+                    page=page_om,
+                    doc_id_correcto=nuevo_clf.doc_id,
+                    doc_nombre_correcto=nuevo_clf.doc_nombre,
+                    origen_doc_id="omitida",
+                    colegio=colegio,
+                )
+                aprendidas += 1
+            nuevas_clasif.append((page_om, nuevo_clf))
+            indices_presentes.add(page_om.global_index)
 
     ollama_hab = bool(config.get("ollama_habilitado", True))
     ollama_activo = False
@@ -742,3 +793,262 @@ def reorganizar_con_correcciones(
         registrar_historial=True,
     )
     return nuevo_report, aprendidas
+
+
+def confirmar_firma_en_reporte(
+    report: ContractReport,
+    doc_archivo: str,
+    rol: str,
+    pagina_documento: int,
+    etiqueta_manual: str = "",
+    ensenar: bool = True,
+) -> tuple[ContractReport, str]:
+    """
+    Confirma manualmente que una firma marcada como SIN_FIRMA/DUDOSO sí existe en el documento.
+    Actualiza el estado del reporte, el historial local y (si `ensenar=True`) guarda
+    en `aprendizaje_firmas.json` las etiquetas nuevas o la sensibilidad de tinta tenue.
+    """
+    objetivo: SignatureCheckResult | None = None
+    for d in report.documentos_auditoria:
+        for f in d.firmas:
+            if (
+                f.doc_archivo == doc_archivo
+                and f.rol == rol
+                and f.pagina_documento == pagina_documento
+                and f.estado != "FIRMADO"
+            ):
+                objetivo = f
+                break
+        if objetivo is not None:
+            break
+
+    if objetivo is None:
+        return report, "No se encontró la alerta de firma seleccionada."
+
+    pix_orig = objetivo.pixeles_tinta
+    etq_candidatas = list(objetivo.etiquetas_candidatas_zona or [])
+    if etiqueta_manual.strip():
+        etq_candidatas.insert(0, etiqueta_manual.strip())
+
+    objetivo.estado = "FIRMADO"
+    objetivo.metodo = "confirmada_usuario"
+    objetivo.detalle = "Firma confirmada manualmente por el usuario."
+
+    msg_ap = "Firma confirmada en este contrato."
+    if ensenar:
+        # Si la usuaria escribió una etiqueta manual, priorizar esa; si no, guardar candidatas solo si no se había encontrado etiqueta
+        etqs_a_guardar: list[str] = []
+        if etiqueta_manual.strip():
+            etqs_a_guardar.append(etiqueta_manual.strip())
+        elif not objetivo.etiqueta_encontrada and etq_candidatas:
+            etqs_a_guardar.extend(etq_candidatas[:3])
+
+        _, msg_ap = registrar_aprendizaje_firma(
+            rol=objetivo.rol,
+            doc_id=objetivo.doc_id,
+            colegio=report.validacion_contexto.colegio_esperado or "",
+            etiquetas_nuevas=etqs_a_guardar,
+            pixeles_tinta=pix_orig,
+        )
+
+    # Registrar estado actualizado en el historial local
+    try:
+        tot_ob = len(report.documentos_obligatorios)
+        ok_ob = len(report.documentos_ok)
+        tiene_14 = any(d.numero == 14 and d.encontrado for d in report.documentos_auditoria)
+        vc = report.validacion_contexto
+        novs: list[str] = []
+        if vc.warning_colegio:
+            novs.append("Colegio no coincide")
+        if vc.warning_vigencia:
+            novs.append("Vigencia no coincide")
+        if vc.warning_contrato:
+            novs.append("N° contrato no coincide/mezclado")
+        if report.validacion_financiera.estado == "NO_CUADRA":
+            novs.append("Egresos no cuadran con valor contrato")
+        if report.archivos_no_soportados:
+            novs.append(f"{len(report.archivos_no_soportados)} archivo(s) no soportado(s)")
+        if report.documentos_faltantes:
+            novs.append(f"{len(report.documentos_faltantes)} faltante(s)")
+        if report.documentos_con_alerta_paginas:
+            novs.append(f"{len(report.documentos_con_alerta_paginas)} alerta(s) págs")
+        if report.alertas_firmas:
+            novs.append(f"{len(report.alertas_firmas)} alerta(s) firmas")
+        estado_hist = "Completo" if (ok_ob == tot_ob and not novs) else "Con novedades"
+        registrar_en_historial(
+            fecha=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            colegio=vc.colegio_esperado or "",
+            vigencia=vc.vigencia_esperada or "",
+            contrato=vc.contrato_esperado or Path(report.carpeta_contrato).name,
+            carpeta=report.carpeta_contrato,
+            estado=estado_hist,
+            resumen_checklist=f"{ok_ob}/{tot_ob}",
+            tiene_doc_14=tiene_14,
+            novedades=" | ".join(novs) if novs else "Sin novedades",
+            duracion_segundos=0.1,
+        )
+    except Exception:
+        pass
+
+    return report, msg_ap
+
+
+def obtener_ultimo_respaldo_carpeta(carpeta_contrato: Path) -> Path | None:
+    """Devuelve la subcarpeta de respaldo más reciente dentro de `_originales/` si existe."""
+    orig = carpeta_contrato / CARPETA_ORIGINALES
+    if not orig.exists() or not orig.is_dir():
+        return None
+    subcarpetas = sorted(
+        [p for p in orig.iterdir() if p.is_dir() and p.name.startswith("respaldo_")],
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    for sub in subcarpetas:
+        if listar_archivos_entrada_en_carpeta(sub):
+            return sub
+    return None
+
+
+def cargar_reporte_desde_ultimo_respaldo(
+    carpeta_contrato: Path,
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    colegio_esperado: str | None = None,
+    vigencia_esperada: str | None = None,
+    contrato_esperado: str | None = None,
+    progress_callback: Callable[[float, str], None] | None = None,
+) -> ContractReport | None:
+    """
+    Carga en solo lectura TODAS las páginas del último respaldo en `_originales/respaldo_*`
+    (sin sobrescribir aún la carpeta del contrato) para rescatar cualquier hoja original
+    que hubiera faltado o se hubiera clasificado mal, reasignarla y enseñarla al programa.
+    """
+    ultimo_resp = obtener_ultimo_respaldo_carpeta(carpeta_contrato)
+    if ultimo_resp is None:
+        return None
+
+    t0 = time.time()
+
+    def notificar(progreso: float, mensaje: str) -> None:
+        if progress_callback:
+            progress_callback(min(1.0, max(0.0, progreso)), mensaje)
+
+    archivos_resp = listar_archivos_entrada_en_carpeta(ultimo_resp)
+    if not archivos_resp:
+        return None
+
+    dpi = int(config.get("dpi_ocr", 150))
+
+    def _cb_ocr(actual: int, total: int, msg: str) -> None:
+        notificar(0.08 + 0.72 * (actual / max(1, total)), msg)
+
+    pages, paginas_en_blanco = extract_pages_from_files(
+        archivos_resp, dpi=dpi, progress_callback=_cb_ocr
+    )
+
+    validacion_ctx = validar_contexto_contrato(
+        pages=pages,
+        carpeta_contrato=carpeta_contrato,
+        colegio_esperado=colegio_esperado,
+        vigencia_esperada=vigencia_esperada,
+        contrato_esperado=contrato_esperado,
+    )
+
+    umbral_conf = float(config.get("umbral_confianza_clasificacion", 0.65))
+    clasificadas: list[tuple[PageInfo, ClassificationResult]] = []
+    paginas_por_archivo: dict[int, str] = {}
+    grupos_raw: dict[str, list[tuple[PageInfo, ClassificationResult]]] = defaultdict(list)
+    for pg in pages:
+        clf = clasificar_pagina_local(
+            pg, catalogo, umbral_confianza=umbral_conf, colegio=colegio_esperado or ""
+        )
+        clasificadas.append((pg, clf))
+        paginas_por_archivo[pg.global_index] = clf.nombre_archivo
+        grupos_raw[clf.doc_id].append((pg, clf))
+
+    instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
+    paginas_omitidas: list[tuple[PageInfo, str]] = []
+    auditorias: list[Any] = []
+    num_carpeta = 0
+
+    for doc_spec in catalogo["documentos"]:
+        did = doc_spec["id"]
+        raw_items = grupos_raw.get(did, [])
+        if not raw_items:
+            instancias_por_doc[did] = []
+            auditorias.append(evaluar_documento(doc_spec, [], []))
+            continue
+        num_carpeta += 1
+        if doc_spec.get("permite_multiples", False):
+            inst_raw, _ = dividir_instancias_multiples(doc_spec, raw_items)
+        else:
+            dedup_items, _ = deduplicar_paginas_documento(
+                doc_spec, raw_items, omitidas_out=paginas_omitidas
+            )
+            inst_raw = [(doc_spec["nombre_archivo"], ordenar_paginas_documento(dedup_items))]
+        instancias = [
+            (_renombrar_con_numero_carpeta(nom, num_carpeta), its) for nom, its in inst_raw
+        ]
+        instancias_por_doc[did] = instancias
+        for nom, its in instancias:
+            for pg, _ in its:
+                paginas_por_archivo[pg.global_index] = nom
+
+        firmas_doc: list[SignatureCheckResult] = []
+        for nom, its in instancias:
+            if not its:
+                continue
+            for firma_spec in doc_spec.get("firmas", []):
+                rol_f = str(firma_spec["rol"])
+                etq_ap = obtener_etiquetas_aprendidas_firma(rol_f, did, colegio=colegio_esperado or "")
+                umb_ap = obtener_umbral_tinta_aprendido(rol_f, did, colegio=colegio_esperado or "")
+                firmas_doc.append(
+                    verificar_firma_en_pagina(
+                        page=its[-1][0],
+                        doc_id=did,
+                        doc_archivo=nom,
+                        firma_spec=firma_spec,
+                        pagina_documento=len(its),
+                        etiquetas_extra=etq_ap,
+                        umbral_tinta_personalizado=umb_ap,
+                    )
+                )
+        reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
+        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+
+    otros_id = catalogo["otros_documentos"]["id"]
+    otros_items, _ = deduplicar_otros_documentos(
+        sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index),
+        omitidas_out=paginas_omitidas,
+    )
+    validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
+
+    notificar(1.0, "Respaldo original cargado.")
+    return ContractReport(
+        carpeta_contrato=str(carpeta_contrato),
+        fecha_proceso=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        pdfs_entrada=[p.name for p in archivos_resp],
+        total_paginas_entrada=len(pages),
+        documentos_auditoria=auditorias,
+        otros_documentos_paginas=len(otros_items),
+        otros_documentos_archivo=(
+            catalogo["otros_documentos"]["nombre_archivo"] if otros_items else None
+        ),
+        paginas_rotadas_total=sum(1 for p in pages if p.rotation_applied % 360 != 0),
+        llamadas_ollama_clasificacion=0,
+        llamadas_ollama_firmas=0,
+        ollama_estado=f"Cargado desde respaldo original ({ultimo_resp.name})",
+        paginas_en_blanco_omitidas=paginas_en_blanco,
+        fotos_convertidas=sum(1 for a in archivos_resp if es_archivo_imagen(a)),
+        duracion_segundos=time.time() - t0,
+        validacion_contexto=validacion_ctx,
+        validacion_financiera=validacion_fin,
+        archivos_no_soportados=[p.name for p in listar_archivos_no_soportados(carpeta_contrato)],
+        advertencias_generales=[
+            f"Viendo todas las páginas del respaldo original '{ultimo_resp.name}'. "
+            "Ajusta la clasificación de las hojas necesarias y haz clic en Aplicar correcciones y reordenar."
+        ],
+        paginas_clasificadas=clasificadas,
+        paginas_por_archivo_final=paginas_por_archivo,
+        paginas_omitidas=paginas_omitidas,
+    )

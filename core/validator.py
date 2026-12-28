@@ -146,6 +146,7 @@ class ContractReport:
         default_factory=list, repr=False
     )
     paginas_por_archivo_final: dict[int, str] = field(default_factory=dict, repr=False)
+    paginas_omitidas: list[tuple[PageInfo, str]] = field(default_factory=list, repr=False)
 
     @property
     def documentos_obligatorios(self) -> list[DocumentAudit]:
