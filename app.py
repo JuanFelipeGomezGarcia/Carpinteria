@@ -16,12 +16,15 @@ from core.history_manager import cargar_historial, limpiar_historial
 from core.learning_manager import (
     cargar_aprendizaje,
     cargar_aprendizaje_firmas,
+    cargar_aprendizaje_orden,
     eliminar_aprendizaje_firma,
+    eliminar_aprendizaje_orden,
     eliminar_correccion,
     exportar_aprendizaje_json,
     importar_aprendizaje_json,
     limpiar_aprendizaje,
     limpiar_aprendizaje_firmas,
+    limpiar_aprendizaje_orden,
 )
 from core.ollama_fallback import validar_url_ollama_local, verificar_conexion_ollama
 from core.pipeline import (
@@ -30,6 +33,7 @@ from core.pipeline import (
     confirmar_firma_en_reporte,
     obtener_ultimo_respaldo_carpeta,
     organizar_contrato,
+    reordenar_paginas_archivo,
     reorganizar_con_correcciones,
 )
 from core.scanner import (
@@ -895,6 +899,206 @@ def _render_panel_correccion(
             st.rerun()
 
 
+def _render_editor_orden_paginas(
+    report: ContractReport,
+    config: dict,
+    catalogo: dict,
+    contexto_key: str,
+    on_report_updated: Callable[[ContractReport], None],
+) -> None:
+    """
+    Barra compacta debajo del Checklist (Opción A) con acceso en 1 clic al editor visual
+    de orden de páginas para cualquier documento multipágina del contrato.
+    """
+    if not report.paginas_clasificadas:
+        return
+
+    # Agrupar páginas por archivo final respetando orden del catálogo
+    pags_por_archivo: dict[str, list[tuple[object, object]]] = {}
+    orden_archivos: list[str] = []
+    for d in report.documentos_auditoria:
+        for nom_a in d.archivos_generados:
+            if nom_a not in pags_por_archivo:
+                pags_por_archivo[nom_a] = []
+                orden_archivos.append(nom_a)
+    otros_nom = catalogo["otros_documentos"]["nombre_archivo"]
+    if report.otros_documentos_paginas > 1 and otros_nom not in pags_por_archivo:
+        pags_por_archivo[otros_nom] = []
+        orden_archivos.append(otros_nom)
+
+    for pg, clf in report.paginas_clasificadas:
+        arch = report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo)
+        if arch in pags_por_archivo:
+            pags_por_archivo[arch].append((pg, clf))
+
+    multipagina = [(nom, pags_por_archivo[nom]) for nom in orden_archivos if len(pags_por_archivo[nom]) >= 2]
+    if not multipagina:
+        return
+
+    sel_key = f"ord_doc_activo_{contexto_key}"
+    activo: str | None = st.session_state.get(sel_key)
+    nombres_multi = [m[0] for m in multipagina]
+    if activo not in nombres_multi:
+        activo = None
+
+    st.markdown(
+        '<div style="font-size:0.79rem;color:#475569;margin:4px 0 6px 0;">'
+        "<strong>Ordenar páginas de un documento:</strong> haz clic en un archivo multipágina para ver sus hojas y reordenarlas."
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    n_cols = min(3, len(multipagina))
+    btn_cols = st.columns(n_cols)
+    for idx_m, (nom_a, lista_p) in enumerate(multipagina):
+        es_activo = nom_a == activo
+        with btn_cols[idx_m % n_cols]:
+            if st.button(
+                f"{nom_a.removesuffix('.pdf')} ({len(lista_p)} pág.)",
+                type="primary" if es_activo else "secondary",
+                width="stretch",
+                key=f"ord_open_{contexto_key}_{idx_m}_{nom_a}",
+            ):
+                if es_activo:
+                    st.session_state[sel_key] = None
+                else:
+                    st.session_state[sel_key] = nom_a
+                    buf_key = f"ord_buf_{contexto_key}_{nom_a}"
+                    st.session_state[buf_key] = [pg.global_index for pg, _ in lista_p]  # type: ignore[attr-defined]
+                st.rerun()
+
+    if not activo:
+        return
+
+    lista_actual = pags_por_archivo[activo]
+    mapa_pg = {pg.global_index: (pg, clf) for pg, clf in lista_actual}  # type: ignore[attr-defined]
+    orden_original = [pg.global_index for pg, _ in lista_actual]  # type: ignore[attr-defined]
+
+    buf_key = f"ord_buf_{contexto_key}_{activo}"
+    orden_trabajo: list[int] = list(st.session_state.get(buf_key, orden_original))
+    # Sincronizar si cambió la composición del archivo
+    if set(orden_trabajo) != set(orden_original) or len(orden_trabajo) != len(orden_original):
+        orden_trabajo = list(orden_original)
+        st.session_state[buf_key] = orden_trabajo
+
+    n_pags = len(orden_trabajo)
+    hubo_cambios = orden_trabajo != orden_original
+
+    with st.container(border=True):
+        hdr_c1, hdr_c2 = st.columns([4.5, 1.0])
+        with hdr_c1:
+            estado_ed = _badge_html("Con cambios sin guardar", "warn") if hubo_cambios else _badge_html("Orden actual", "muted")
+            st.markdown(
+                f"**Editor visual de páginas — {_esc(activo)}** ({n_pags} hojas) &nbsp; {estado_ed}",
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                "Mueve las hojas con Antes / Después o el selector y presiona Guardar orden del PDF."
+            )
+        with hdr_c2:
+            if st.button("Cerrar", width="stretch", key=f"ord_close_{contexto_key}_{activo}"):
+                st.session_state[sel_key] = None
+                st.rerun()
+
+        cols_grid = st.columns(3 if n_pags >= 3 else 2)
+        for pos_idx, gidx in enumerate(orden_trabajo):
+            pg, clf = mapa_pg[gidx]
+            with cols_grid[pos_idx % len(cols_grid)]:
+                with st.container(border=True):
+                    st.markdown(
+                        f"**Pág. {pos_idx + 1} de {n_pags}** &nbsp; "
+                        f"{_badge_html(f'Orig. pág. {pg.source_page_index + 1}', 'muted')}",
+                        unsafe_allow_html=True,
+                    )
+                    mini = _miniatura_pagina_bytes(pg.image_bgr, max_ancho=420)
+                    if mini:
+                        st.image(mini, width="stretch")
+
+                    mv1, mv2 = st.columns(2)
+                    with mv1:
+                        if st.button(
+                            "← Antes",
+                            width="stretch",
+                            disabled=(pos_idx == 0),
+                            key=f"ord_left_{contexto_key}_{activo}_{pos_idx}_{gidx}",
+                        ):
+                            orden_trabajo[pos_idx - 1], orden_trabajo[pos_idx] = (
+                                orden_trabajo[pos_idx],
+                                orden_trabajo[pos_idx - 1],
+                            )
+                            st.session_state[buf_key] = orden_trabajo
+                            st.rerun()
+                    with mv2:
+                        if st.button(
+                            "Después →",
+                            width="stretch",
+                            disabled=(pos_idx == n_pags - 1),
+                            key=f"ord_right_{contexto_key}_{activo}_{pos_idx}_{gidx}",
+                        ):
+                            orden_trabajo[pos_idx + 1], orden_trabajo[pos_idx] = (
+                                orden_trabajo[pos_idx],
+                                orden_trabajo[pos_idx + 1],
+                            )
+                            st.session_state[buf_key] = orden_trabajo
+                            st.rerun()
+
+                    if n_pags >= 3:
+                        nueva_pos = st.selectbox(
+                            "Mover a posición",
+                            options=list(range(1, n_pags + 1)),
+                            index=pos_idx,
+                            format_func=lambda n: f"Posición {n}",
+                            key=f"ord_jump_{contexto_key}_{activo}_{pos_idx}_{gidx}",
+                        )
+                        if nueva_pos - 1 != pos_idx:
+                            elem = orden_trabajo.pop(pos_idx)
+                            orden_trabajo.insert(nueva_pos - 1, elem)
+                            st.session_state[buf_key] = orden_trabajo
+                            st.rerun()
+
+        act_c1, act_c2, act_c3 = st.columns([2.8, 1.3, 1.8])
+        with act_c1:
+            ap_orden_chk = st.checkbox(
+                "Guardar orden aprendido para futuros contratos",
+                value=True,
+                key=f"ord_ap_chk_{contexto_key}_{activo}",
+            )
+        with act_c2:
+            if st.button(
+                "Restablecer",
+                width="stretch",
+                disabled=(not hubo_cambios),
+                key=f"ord_reset_{contexto_key}_{activo}",
+            ):
+                st.session_state[buf_key] = list(orden_original)
+                st.rerun()
+        with act_c3:
+            if st.button(
+                "Guardar orden del PDF",
+                type="primary",
+                width="stretch",
+                disabled=(not hubo_cambios),
+                key=f"ord_save_{contexto_key}_{activo}",
+            ):
+                with st.spinner(f"Reordenando {activo} y verificando firmas…"):
+                    rep_upd, n_reg = reordenar_paginas_archivo(
+                        report=report,
+                        nombre_archivo_objetivo=activo,
+                        nuevo_orden_global_indices=orden_trabajo,
+                        config=config,
+                        catalogo=catalogo,
+                        ensenar=ap_orden_chk,
+                    )
+                st.session_state[buf_key] = list(orden_trabajo)
+                st.session_state[sel_key] = None
+                on_report_updated(rep_upd)
+                extra_ap = f" y se guardaron {n_reg} página(s) en el aprendizaje de orden" if n_reg > 0 else ""
+                st.session_state[f"corr_ok_msg_{contexto_key}"] = (
+                    f"Se guardó el nuevo orden de {activo} (con revisión de firmas actualizada){extra_ap}."
+                )
+                st.rerun()
+
+
 def _mostrar_reporte(
     report: ContractReport,
     config: dict | None = None,
@@ -985,6 +1189,16 @@ def _mostrar_reporte(
 
     # 4. Checklist 1-14
     _render_tabla_checklist(report)
+
+    # 4.5 Editor visual de orden de páginas (Opción A: barra compacta justo debajo del Checklist)
+    if config is not None and catalogo is not None and on_report_updated is not None:
+        _render_editor_orden_paginas(
+            report=report,
+            config=config,
+            catalogo=catalogo,
+            contexto_key=contexto_key,
+            on_report_updated=on_report_updated,
+        )
 
     extras_info: list[str] = []
     if report.otros_documentos_paginas > 0:
@@ -1864,8 +2078,10 @@ def main() -> None:
         st.subheader("Aprendizaje local")
         reglas_ap = cargar_aprendizaje()
         reglas_firmas_ap = cargar_aprendizaje_firmas()
+        reglas_orden_ap = cargar_aprendizaje_orden()
         st.caption(
-            f"Clasificación: **{len(reglas_ap)}** regla(s) · Firmas: **{len(reglas_firmas_ap)}** regla(s)."
+            f"Clasificación: **{len(reglas_ap)}** · Firmas: **{len(reglas_firmas_ap)}** · "
+            f"Orden páginas: **{len(reglas_orden_ap)}**"
         )
         if reglas_ap:
             with st.expander(f"Reglas de clasificación ({len(reglas_ap)})"):
@@ -1895,7 +2111,21 @@ def main() -> None:
                         eliminar_aprendizaje_firma(rfid)
                         st.rerun()
 
-        if reglas_ap or reglas_firmas_ap:
+        if reglas_orden_ap:
+            with st.expander(f"Reglas de orden de páginas ({len(reglas_orden_ap)})"):
+                for ro in reglas_orden_ap[:40]:
+                    roid = str(ro.get("id", ""))
+                    st.markdown(
+                        f"**{_esc(ro.get('doc_nombre', ro.get('doc_id', '')))}** — "
+                        f"Pág. {ro.get('indice_pagina', '?')}/{ro.get('total_paginas', '?')}",
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(f"{ro.get('fecha', '')} · {ro.get('preview', '')}")
+                    if st.button("Borrar regla", key=f"apo_del_{roid}", width="stretch"):
+                        eliminar_aprendizaje_orden(roid)
+                        st.rerun()
+
+        if reglas_ap or reglas_firmas_ap or reglas_orden_ap:
             if reglas_ap:
                 st.download_button(
                     "Exportar aprendizaje (JSON)",
@@ -1914,6 +2144,7 @@ def main() -> None:
                     if st.button("Confirmar", type="primary", width="stretch", key="ap_btn_clear_yes"):
                         limpiar_aprendizaje()
                         limpiar_aprendizaje_firmas()
+                        limpiar_aprendizaje_orden()
                         st.session_state["confirm_limpiar_ap"] = False
                         st.rerun()
                 with ca2:

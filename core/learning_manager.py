@@ -23,8 +23,10 @@ from core.pdf_processor import PageInfo, compact_normalize, normalize_text
 
 APRENDIZAJE_PATH = BASE_DIR / "aprendizaje.json"
 APRENDIZAJE_FIRMAS_PATH = BASE_DIR / "aprendizaje_firmas.json"
+APRENDIZAJE_ORDEN_PATH = BASE_DIR / "aprendizaje_orden.json"
 MAX_EJEMPLARES = 300
 MAX_REGLAS_FIRMAS = 150
+MAX_REGLAS_ORDEN = 250
 
 # Palabras demasiado genéricas que no ayudan a distinguir un tipo de documento de otro
 STOPWORDS_DOC = {
@@ -567,3 +569,180 @@ def eliminar_aprendizaje_firma(regla_id: str, ruta: Path = APRENDIZAJE_FIRMAS_PA
 
 def limpiar_aprendizaje_firmas(ruta: Path = APRENDIZAJE_FIRMAS_PATH) -> None:
     guardar_aprendizaje_firmas([], ruta)
+
+
+# =============================================================================
+# Aprendizaje de orden interno de páginas (aprendizaje_orden.json)
+# Aprende la huella estructural y posición relativa de hojas de documentos multipágina
+# para ordenarlas bien incluso si llegan revueltas o sin encabezados de cláusula.
+# =============================================================================
+_CACHE_ORDEN_MTIME: float | None = None
+_CACHE_ORDEN_DATA: list[dict[str, Any]] = []
+
+
+def cargar_aprendizaje_orden(ruta: Path = APRENDIZAJE_ORDEN_PATH) -> list[dict[str, Any]]:
+    """Carga aprendizaje_orden.json con caché por mtime."""
+    global _CACHE_ORDEN_MTIME, _CACHE_ORDEN_DATA
+    if not ruta.exists():
+        if ruta == APRENDIZAJE_ORDEN_PATH:
+            _CACHE_ORDEN_MTIME = None
+            _CACHE_ORDEN_DATA = []
+        return []
+    try:
+        mtime = ruta.stat().st_mtime
+        if ruta == APRENDIZAJE_ORDEN_PATH and _CACHE_ORDEN_MTIME == mtime:
+            return list(_CACHE_ORDEN_DATA)
+        data = json.loads(ruta.read_text(encoding="utf-8"))
+        reglas = data if isinstance(data, list) else []
+        if ruta == APRENDIZAJE_ORDEN_PATH:
+            _CACHE_ORDEN_MTIME = mtime
+            _CACHE_ORDEN_DATA = reglas
+        return list(reglas)
+    except Exception:
+        return []
+
+
+def guardar_aprendizaje_orden(
+    reglas: list[dict[str, Any]], ruta: Path = APRENDIZAJE_ORDEN_PATH
+) -> None:
+    """Guarda aprendizaje_orden.json (ignorado por Git y conservado al actualizar)."""
+    global _CACHE_ORDEN_MTIME, _CACHE_ORDEN_DATA
+    recortadas = reglas[:MAX_REGLAS_ORDEN]
+    ruta.write_text(json.dumps(recortadas, indent=2, ensure_ascii=False), encoding="utf-8")
+    if ruta == APRENDIZAJE_ORDEN_PATH:
+        _CACHE_ORDEN_MTIME = ruta.stat().st_mtime
+        _CACHE_ORDEN_DATA = list(recortadas)
+
+
+def _tokens_cuerpo_pagina(page: PageInfo, max_tokens: int = 90) -> list[str]:
+    """Extrae tokens distintivos del cuerpo (bajo el 20% superior) evitando el membrete repetido."""
+    if page.boxes and page.height > 0:
+        limite = page.height * 0.20
+        txt = " ".join(b.text for b in page.boxes if b.cy > limite)
+        toks = _extraer_tokens_estructurales(txt, max_tokens=max_tokens)
+        if len(toks) >= 6:
+            return toks
+    return _extraer_tokens_estructurales(page.full_text, max_tokens=max_tokens)
+
+
+def _preview_cuerpo_pagina(page: PageInfo) -> str:
+    """Snippet legible del inicio del cuerpo de la página (sin membrete) para mostrar en el panel."""
+    if page.boxes and page.height > 0:
+        limite = page.height * 0.22
+        palabras = [b.text for b in sorted(page.boxes, key=lambda b: (b.y0, b.x0)) if b.cy > limite]
+        txt = re.sub(r"\s+", " ", " ".join(palabras[:18])).strip()
+        if txt:
+            return txt[:95]
+    txt = re.sub(r"\s+", " ", (page.full_text or "")).strip()
+    return txt[:95] if txt else "(página sin texto legible)"
+
+
+def registrar_aprendizaje_orden(
+    doc_id: str,
+    doc_nombre: str,
+    paginas_ordenadas: list[PageInfo],
+    colegio: str = "",
+    ruta: Path = APRENDIZAJE_ORDEN_PATH,
+) -> int:
+    """
+    Guarda la posición relativa (0.0..1.0) y huella estructural de cada hoja del documento
+    reordenado por la usuaria en `aprendizaje_orden.json`. Retorna cantidad de hojas registradas.
+    """
+    n_total = len(paginas_ordenadas)
+    if n_total < 2:
+        return 0
+
+    col_norm = compact_normalize(colegio) if colegio else ""
+    reglas = cargar_aprendizaje_orden(ruta)
+    guardadas = 0
+
+    for idx, pg in enumerate(paginas_ordenadas):
+        toks = _tokens_cuerpo_pagina(pg, max_tokens=90)
+        if len(toks) < 4:
+            continue
+        tok_set = set(toks)
+        pos_rel = round(idx / float(max(1, n_total - 1)), 4)
+
+        # Reemplazar regla casi idéntica del mismo doc_id y colegio
+        nuevas_reglas: list[dict[str, Any]] = []
+        for reg in reglas:
+            if (
+                reg.get("doc_id") == doc_id
+                and reg.get("colegio_norm", "") == col_norm
+                and _jaccard(tok_set, set(reg.get("tokens_cuerpo", []))) >= 0.82
+            ):
+                continue
+            nuevas_reglas.append(reg)
+
+        nuevas_reglas.insert(
+            0,
+            {
+                "id": uuid.uuid4().hex[:10],
+                "fecha": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "doc_id": doc_id,
+                "doc_nombre": doc_nombre,
+                "colegio": colegio.strip(),
+                "colegio_norm": col_norm,
+                "indice_pagina": idx + 1,
+                "total_paginas": n_total,
+                "posicion_relativa": pos_rel,
+                "preview": _preview_cuerpo_pagina(pg),
+                "tokens_cuerpo": toks,
+            },
+        )
+        reglas = nuevas_reglas
+        guardadas += 1
+
+    if guardadas > 0:
+        guardar_aprendizaje_orden(reglas, ruta)
+    return guardadas
+
+
+def predecir_posicion_aprendida(
+    page: PageInfo,
+    doc_id: str,
+    colegio: str = "",
+    umbral: float = 0.50,
+    ruta: Path = APRENDIZAJE_ORDEN_PATH,
+) -> float | None:
+    """
+    Devuelve la posición relativa aprendida [0.0..1.0] para una página de `doc_id`
+    si coincide estructuralmente con una hoja ordenada previamente, o None.
+    """
+    reglas = [r for r in cargar_aprendizaje_orden(ruta) if r.get("doc_id") == doc_id]
+    if not reglas:
+        return None
+
+    tok_set = set(_tokens_cuerpo_pagina(page, max_tokens=90))
+    if len(tok_set) < 4:
+        return None
+    col_norm = compact_normalize(colegio) if colegio else ""
+
+    mejor_sim = 0.0
+    mejor_pos: float | None = None
+    for reg in reglas:
+        sim = _jaccard(tok_set, set(reg.get("tokens_cuerpo", [])))
+        if col_norm and reg.get("colegio_norm", "") == col_norm:
+            sim = min(1.0, sim + 0.05)
+        if sim > mejor_sim:
+            mejor_sim = sim
+            pos_val = reg.get("posicion_relativa")
+            if isinstance(pos_val, (int, float)):
+                mejor_pos = float(pos_val)
+
+    if mejor_pos is not None and mejor_sim >= umbral:
+        return mejor_pos
+    return None
+
+
+def eliminar_aprendizaje_orden(regla_id: str, ruta: Path = APRENDIZAJE_ORDEN_PATH) -> bool:
+    reglas = cargar_aprendizaje_orden(ruta)
+    nuevas = [r for r in reglas if r.get("id") != regla_id]
+    if len(nuevas) == len(reglas):
+        return False
+    guardar_aprendizaje_orden(nuevas, ruta)
+    return True
+
+
+def limpiar_aprendizaje_orden(ruta: Path = APRENDIZAJE_ORDEN_PATH) -> None:
+    guardar_aprendizaje_orden([], ruta)

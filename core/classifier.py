@@ -364,20 +364,102 @@ def clasificar_pagina_local(
 
 def ordenar_paginas_documento(
     paginas_con_clasificacion: list[tuple[PageInfo, ClassificationResult]],
+    doc_spec: dict[str, Any] | None = None,
+    colegio: str = "",
 ) -> list[tuple[PageInfo, ClassificationResult]]:
     """
-    Ordena las páginas pertenecientes a un mismo documento multipágina
-    usando las secciones detectadas (p. ej. 1..15 en Estudio previo o Cláusulas 1..18 en Contrato).
+    Ordena las páginas pertenecientes a un mismo documento multipágina combinando:
+    1. Secciones/cláusulas detectadas (p. ej. 1..15 en Estudio previo o Cláusulas 1..18 en Contrato).
+    2. Posición relativa aprendida en `aprendizaje_orden.json` (cuando una hoja no tiene encabezado
+       claro de sección o empata con otra).
+    3. Interpolación por páginas vecinas del mismo PDF original (evita mandar una página intermedia
+       sin título de cláusula al final del documento).
     """
     if len(paginas_con_clasificacion) <= 1:
         return paginas_con_clasificacion
 
-    def clave_orden(item: tuple[PageInfo, ClassificationResult]) -> tuple[int, int, int, int]:
+    from core.learning_manager import predecir_posicion_aprendida
+
+    doc_id = (
+        str(doc_spec["id"])
+        if doc_spec is not None
+        else str(paginas_con_clasificacion[0][1].doc_id)
+    )
+    secciones_spec = doc_spec.get("secciones_orden", []) if doc_spec else []
+    max_sec = max(
+        [int(s["orden"]) for s in secciones_spec]
+        + [s for _, c in paginas_con_clasificacion for s in c.secciones_encontradas]
+        + [2]
+    )
+
+    # Precalcular posiciones aprendidas por índice global y anclas (pos_aprendida, min_sec, max_sec)
+    pos_aprendida: dict[int, float | None] = {}
+    anclas_aprendidas: list[tuple[float, float, float]] = []
+    for pg, clf in paginas_con_clasificacion:
+        p_ap = predecir_posicion_aprendida(pg, doc_id, colegio=colegio)
+        pos_aprendida[pg.global_index] = p_ap
+        if p_ap is not None and clf.secciones_encontradas:
+            anclas_aprendidas.append(
+                (p_ap, float(min(clf.secciones_encontradas)), float(max(clf.secciones_encontradas)))
+            )
+    anclas_aprendidas.sort(key=lambda t: t[0])
+
+    # Mapa de páginas con secciones por archivo origen para interpolar vecinas del mismo PDF
+    por_pdf: dict[Path, list[tuple[int, int, int]]] = {}
+    for pg, clf in paginas_con_clasificacion:
+        if clf.secciones_encontradas:
+            por_pdf.setdefault(pg.source_pdf, []).append(
+                (pg.source_page_index, min(clf.secciones_encontradas), max(clf.secciones_encontradas))
+            )
+    for lista in por_pdf.values():
+        lista.sort(key=lambda t: t[0])
+
+    def _estimar_sec_desde_pos_aprendida(pos_ap: float) -> float:
+        """Interpola la posición aprendida [0..1] entre anclas reales de secciones del documento."""
+        if anclas_aprendidas:
+            prev_a = [a for a in anclas_aprendidas if a[0] < pos_ap]
+            next_a = [a for a in anclas_aprendidas if a[0] > pos_ap]
+            if prev_a and next_a:
+                p0, _, s0 = prev_a[-1]
+                p1, s1, _ = next_a[0]
+                frac = (pos_ap - p0) / max(1e-6, (p1 - p0))
+                return s0 + frac * (s1 - s0)
+            if prev_a:
+                return prev_a[-1][2] + 0.5
+            if next_a:
+                return max(0.5, next_a[0][1] - 0.5)
+        return 1.0 + pos_ap * float(max(1, max_sec - 1))
+
+    def clave_orden(item: tuple[PageInfo, ClassificationResult]) -> tuple[int, float, float, float, int]:
         page, clf = item
         secs = clf.secciones_encontradas
+        pos_ap = pos_aprendida.get(page.global_index)
+
         if secs:
-            return (0, min(secs), max(secs), page.global_index)
-        return (1, 999, 999, page.global_index)
+            tie_ap = pos_ap if pos_ap is not None else 0.5
+            return (0, float(min(secs)), float(max(secs)), tie_ap, page.global_index)
+
+        # 1. Sin sección detectada -> usar posición aprendida interpolada con anclas reales
+        if pos_ap is not None:
+            sec_est = _estimar_sec_desde_pos_aprendida(pos_ap)
+            return (0, sec_est, sec_est, pos_ap, page.global_index)
+
+        # 2. Sin sección ni aprendizaje -> interpolar entre vecinas del mismo PDF original
+        vecinas = por_pdf.get(page.source_pdf, [])
+        if vecinas:
+            prev_v = [v for v in vecinas if v[0] < page.source_page_index]
+            next_v = [v for v in vecinas if v[0] > page.source_page_index]
+            if prev_v and next_v:
+                sec_est = (float(prev_v[-1][2]) + float(next_v[0][1])) / 2.0
+                return (0, sec_est, sec_est, 0.5, page.global_index)
+            if prev_v:
+                sec_est = float(prev_v[-1][2]) + 0.5
+                return (0, sec_est, sec_est, 0.5, page.global_index)
+            if next_v:
+                sec_est = max(0.5, float(next_v[0][1]) - 0.5)
+                return (0, sec_est, sec_est, 0.5, page.global_index)
+
+        return (1, 999.0, 999.0, 1.0, page.global_index)
 
     return sorted(paginas_con_clasificacion, key=clave_orden)
 
