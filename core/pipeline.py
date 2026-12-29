@@ -239,6 +239,8 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     t0: float,
     notificar: Callable[[float, str], None],
     registrar_historial: bool = True,
+    orden_manual_por_doc: dict[str, list[int]] | None = None,
+    omitidas_iniciales: list[tuple[PageInfo, str]] | None = None,
 ) -> ContractReport:
     """Agrupa, numera múltiples egresos (#9/#10/#11), verifica firmas, ensambla PDFs y construye ContractReport."""
     ollama_url = str(config.get("ollama_url", "http://localhost:11434"))
@@ -266,7 +268,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     instancias_por_doc: dict[str, list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]]] = {}
     archivos_a_generar: list[tuple[str, str, list[tuple[PageInfo, ClassificationResult]]]] = []
     paginas_por_archivo_final: dict[int, str] = {}
-    paginas_omitidas: list[tuple[PageInfo, str]] = []
+    paginas_omitidas: list[tuple[PageInfo, str]] = list(omitidas_iniciales or [])
     num_carpeta = 0
 
     for doc_spec in catalogo["documentos"]:
@@ -285,11 +287,20 @@ def _ensamblar_y_auditar_desde_clasificaciones(
                 doc_spec, raw_items, omitidas_out=paginas_omitidas
             )
             advertencias_generales.extend(advs)
-            ordenados = ordenar_paginas_documento(
-                dedup_items,
-                doc_spec=doc_spec,
-                colegio=str(getattr(validacion_ctx, "colegio_esperado", "") or ""),
-            )
+            if orden_manual_por_doc and doc_id in orden_manual_por_doc:
+                orden_pref = {g: i for i, g in enumerate(orden_manual_por_doc[doc_id])}
+                ordenados = sorted(
+                    dedup_items,
+                    key=lambda it: (0, orden_pref[it[0].global_index])
+                    if it[0].global_index in orden_pref
+                    else (1, it[0].global_index),
+                )
+            else:
+                ordenados = ordenar_paginas_documento(
+                    dedup_items,
+                    doc_spec=doc_spec,
+                    colegio=str(getattr(validacion_ctx, "colegio_esperado", "") or ""),
+                )
             instancias_raw = [(doc_spec["nombre_archivo"], ordenados)]
 
         # Correr la numeración consecutivamente en los archivos de la carpeta si faltan documentos previos
@@ -310,6 +321,14 @@ def _ensamblar_y_auditar_desde_clasificaciones(
     otros_items, advs_otros = deduplicar_otros_documentos(
         otros_raw, omitidas_out=paginas_omitidas
     )
+    if orden_manual_por_doc and otros_id in orden_manual_por_doc and otros_items:
+        orden_pref_o = {g: i for i, g in enumerate(orden_manual_por_doc[otros_id])}
+        otros_items = sorted(
+            otros_items,
+            key=lambda it: (0, orden_pref_o[it[0].global_index])
+            if it[0].global_index in orden_pref_o
+            else (1, it[0].global_index),
+        )
     advertencias_generales.extend(advs_otros)
     otros_arch_final: str | None = None
     if otros_items:
@@ -1230,3 +1249,165 @@ def reordenar_paginas_archivo(
         pass
 
     return report, reglas_guardadas
+
+
+def aplicar_edicion_paginas_archivo(
+    report: ContractReport,
+    nombre_archivo_objetivo: str,
+    orden_conservadas: list[int],
+    reasignaciones: dict[int, str],
+    eliminadas: set[int],
+    config: dict[str, Any],
+    catalogo: dict[str, Any],
+    ensenar: bool = True,
+) -> tuple[ContractReport, dict[str, int]]:
+    """
+    Aplica desde el visor visual de un documento (de 1 página o multipágina) cualquier
+    combinación de:
+    - Reordenamiento de páginas que permanecen en el archivo (`orden_conservadas`).
+    - Reasignación de páginas hacia otro documento (`reasignaciones`: global_index -> doc_id).
+    - Eliminación de páginas sobrantes/basura (`eliminadas`: se mueven a `paginas_omitidas`,
+      conservando siempre el respaldo original en `_originales/`).
+
+    Si `ensenar=True`:
+    - Registra las reasignaciones (y exclusiones desde documentos erróneos hacia `otros_documentos`)
+      en `aprendizaje.json` para que no vuelva a cometer el mismo error en futuros contratos.
+    - Registra el orden de páginas en `aprendizaje_orden.json` si se reordenó un multipágina.
+
+    Retorna `(nuevo_reporte, resumen_conteos)`.
+    """
+    if not report.paginas_clasificadas:
+        return report, {"movidas": 0, "eliminadas": 0, "reglas_clasif": 0, "reglas_orden": 0}
+
+    # Caso rápido: únicamente reordenamiento sin mover ni eliminar ninguna página
+    if not reasignaciones and not eliminadas:
+        rep_ord, n_ord = reordenar_paginas_archivo(
+            report=report,
+            nombre_archivo_objetivo=nombre_archivo_objetivo,
+            nuevo_orden_global_indices=orden_conservadas,
+            config=config,
+            catalogo=catalogo,
+            ensenar=ensenar,
+        )
+        return rep_ord, {"movidas": 0, "eliminadas": 0, "reglas_clasif": 0, "reglas_orden": n_ord}
+
+    t0 = time.time()
+    carpeta_contrato = Path(report.carpeta_contrato)
+    _asegurar_fuentes_respaldadas(carpeta_contrato, report.paginas_clasificadas)
+    colegio = report.validacion_contexto.colegio_esperado or ""
+    otros_id = str(catalogo["otros_documentos"]["id"])
+
+    # Determinar doc_id original del archivo editado y orden previo
+    pags_archivo_orig = [
+        (pg, clf)
+        for pg, clf in report.paginas_clasificadas
+        if report.paginas_por_archivo_final.get(pg.global_index, clf.nombre_archivo)
+        == nombre_archivo_objetivo
+    ]
+    doc_id_archivo = pags_archivo_orig[0][1].doc_id if pags_archivo_orig else None
+    orden_prev_archivo = [pg.global_index for pg, _ in pags_archivo_orig]
+
+    nuevas_clasif: list[tuple[PageInfo, ClassificationResult]] = []
+    nuevas_omitidas: list[tuple[PageInfo, str]] = list(report.paginas_omitidas)
+    movidas_cnt = 0
+    eliminadas_cnt = 0
+    reglas_clasif = 0
+
+    for pg, clf in report.paginas_clasificadas:
+        gidx = pg.global_index
+        if gidx in eliminadas:
+            eliminadas_cnt += 1
+            nuevas_omitidas.append(
+                (pg, f"Eliminada manualmente desde '{nombre_archivo_objetivo}'")
+            )
+            if ensenar and clf.doc_id != otros_id:
+                # Enseñar que esta hoja NO pertenece a `clf.doc_id` (evitar que vuelva a colarse ahí)
+                registrar_correccion(
+                    page=pg,
+                    doc_id_correcto=otros_id,
+                    doc_nombre_correcto="Otros documentos",
+                    origen_doc_id=clf.doc_id,
+                    colegio=colegio,
+                )
+                reglas_clasif += 1
+            continue
+
+        nuevo_doc_id = reasignaciones.get(gidx)
+        if nuevo_doc_id and nuevo_doc_id != clf.doc_id:
+            movidas_cnt += 1
+            nuevo_clf = _construir_resultado_por_id(
+                page=pg,
+                doc_id=nuevo_doc_id,
+                catalogo=catalogo,
+                confianza=1.0,
+                metodo="correccion_usuario",
+                razon=f"Movida manualmente desde '{nombre_archivo_objetivo}' ({clf.doc_id})",
+                dudosa=False,
+            )
+            if ensenar:
+                registrar_correccion(
+                    page=pg,
+                    doc_id_correcto=nuevo_clf.doc_id,
+                    doc_nombre_correcto=nuevo_clf.doc_nombre,
+                    origen_doc_id=clf.doc_id,
+                    colegio=colegio,
+                )
+                reglas_clasif += 1
+            nuevas_clasif.append((pg, nuevo_clf))
+        else:
+            nuevas_clasif.append((pg, clf))
+
+    # Si además se conservaron >=2 páginas en este archivo y cambió su orden, respetar ese orden y aprenderlo
+    orden_manual_map: dict[str, list[int]] = {}
+    reglas_orden = 0
+    if doc_id_archivo and len(orden_conservadas) >= 2:
+        orden_manual_map[doc_id_archivo] = list(orden_conservadas)
+        # Comprobar si el orden relativo de las conservadas cambió respecto al original
+        prev_filtradas = [g for g in orden_prev_archivo if g in set(orden_conservadas)]
+        if ensenar and orden_conservadas != prev_filtradas:
+            doc_spec = next((d for d in catalogo["documentos"] if d["id"] == doc_id_archivo), None)
+            if doc_spec is not None:
+                mapa_pg = {pg.global_index: pg for pg, _ in nuevas_clasif}
+                pags_ord = [mapa_pg[g] for g in orden_conservadas if g in mapa_pg]
+                reglas_orden = registrar_aprendizaje_orden(
+                    doc_id=doc_id_archivo,
+                    doc_nombre=str(doc_spec["nombre"]),
+                    paginas_ordenadas=pags_ord,
+                    colegio=colegio,
+                )
+
+    ollama_hab = bool(config.get("ollama_habilitado", True))
+    ollama_activo = False
+    ollama_estado = report.ollama_estado
+    if ollama_hab:
+        ollama_activo, ollama_estado, _ = verificar_conexion_ollama(
+            str(config.get("ollama_url", "http://localhost:11434")),
+            str(config.get("ollama_modelo", "gemma3:4b")),
+        )
+
+    nuevo_report = _ensamblar_y_auditar_desde_clasificaciones(
+        carpeta_contrato=carpeta_contrato,
+        clasificadas=nuevas_clasif,
+        config=config,
+        catalogo=catalogo,
+        pdfs_entrada=report.pdfs_entrada,
+        archivos_no_sop=report.archivos_no_soportados,
+        paginas_en_blanco=report.paginas_en_blanco_omitidas,
+        fotos_convertidas=report.fotos_convertidas,
+        validacion_ctx=report.validacion_contexto,
+        ollama_activo=ollama_activo,
+        ollama_estado=ollama_estado,
+        llamadas_ollama_clasif=report.llamadas_ollama_clasificacion,
+        contrato_esperado=report.validacion_contexto.contrato_esperado,
+        t0=t0,
+        notificar=lambda _p, _m: None,
+        registrar_historial=True,
+        orden_manual_por_doc=orden_manual_map or None,
+        omitidas_iniciales=nuevas_omitidas,
+    )
+    return nuevo_report, {
+        "movidas": movidas_cnt,
+        "eliminadas": eliminadas_cnt,
+        "reglas_clasif": reglas_clasif,
+        "reglas_orden": reglas_orden,
+    }
