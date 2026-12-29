@@ -732,12 +732,13 @@ def _render_panel_correccion(
             "numeración (1, 2, 3, 4…) y guarda lo aprendido para futuros contratos."
         )
 
-        # Opciones de clasificación (1..14 + Otros documentos)
+        # Opciones de clasificación (1..14 + 15 Otros documentos)
         opciones_doc: list[tuple[str, str]] = []
         for d in catalogo["documentos"]:
             suf = " (admite varios)" if d.get("permite_multiples", False) else ""
             opciones_doc.append((d["id"], f"{d['numero']} - {d['nombre']}{suf}"))
-        opciones_doc.append((catalogo["otros_documentos"]["id"], "Otros documentos"))
+        num_otros = catalogo["otros_documentos"].get("numero", 15)
+        opciones_doc.append((catalogo["otros_documentos"]["id"], f"{num_otros} - Otros documentos"))
 
         doc_ids_ord = [o[0] for o in opciones_doc]
         doc_labels = {o[0]: o[1] for o in opciones_doc}
@@ -753,8 +754,9 @@ def _render_panel_correccion(
         if n_otros > 0:
             filtro_opts.append(f"Solo Otros documentos ({n_otros} pág.)")
         filtro_opts.append(f"Todas las páginas del contrato ({len(report.paginas_clasificadas)} pág.)")
+        otros_arch_actual = report.otros_documentos_archivo or catalogo["otros_documentos"]["nombre_archivo"]
         for arch in archivos_presentes:
-            if arch != catalogo["otros_documentos"]["nombre_archivo"]:
+            if arch != otros_arch_actual and arch != catalogo["otros_documentos"]["nombre_archivo"]:
                 filtro_opts.append(f"Archivo: {arch}")
 
         tiene_respaldo = obtener_ultimo_respaldo_carpeta(Path(report.carpeta_contrato)) is not None
@@ -921,7 +923,7 @@ def _render_editor_orden_paginas(
             if nom_a not in pags_por_archivo:
                 pags_por_archivo[nom_a] = []
                 orden_archivos.append(nom_a)
-    otros_nom = catalogo["otros_documentos"]["nombre_archivo"]
+    otros_nom = report.otros_documentos_archivo or catalogo["otros_documentos"]["nombre_archivo"]
     if report.otros_documentos_paginas > 1 and otros_nom not in pags_por_archivo:
         pags_por_archivo[otros_nom] = []
         orden_archivos.append(otros_nom)

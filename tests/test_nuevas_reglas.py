@@ -256,7 +256,7 @@ def run_tests() -> None:
     assert rep3.paginas_rotadas_total == 1
     assert "1 CDP.pdf" in generados3
     assert "2 Acta inicio.pdf" in generados3
-    assert "Otros documentos.pdf" not in generados3  # La hoja en blanco NO cayó a Otros documentos!
+    assert not any("Otros documentos" in g for g in generados3)  # La hoja en blanco NO cayó a Otros documentos!
     assert len(fotos_restantes) == 0  # La foto suelta quedó respaldada en _originales y convertida a PDF
     assert rep3.validacion_contexto.colegio_coincide is True
     assert rep3.validacion_contexto.vigencia_coincide is True
@@ -339,7 +339,7 @@ def run_tests() -> None:
         "3 RP.pdf",
         "4 Acta inicio.pdf",
         "5 Liberacion de saldos.pdf",
-        "Otros documentos.pdf",
+        "6 Otros documentos.pdf",
     ], f"Resultado inesperado tras entrega 2: {gen5b}"
     assert len(respaldos) == 2, f"Debían existir 2 carpetas de respaldo en _originales: {respaldos}"
 

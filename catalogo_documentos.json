@@ -2,9 +2,10 @@
   "version": "1.0",
   "descripcion": "Catálogo maestro de los 13 documentos contractuales de instituciones educativas + Otros documentos.",
   "otros_documentos": {
+    "numero": 15,
     "id": "otros_documentos",
-    "nombre_archivo": "Otros documentos.pdf",
-    "descripcion": "Documentos de soporte sin numeración (ej. CDT / Disponibilidad de Tesorería, Certificado de Inhabilidades e Incompatibilidades, RUT, cédula, factura, seguridad social, cotizaciones, pólizas)."
+    "nombre_archivo": "15 Otros documentos.pdf",
+    "descripcion": "Documentos de soporte (ej. CDT / Disponibilidad de Tesorería, Certificado de Inhabilidades e Incompatibilidades, RUT, cédula, factura, seguridad social, cotizaciones, pólizas). Siempre queda de último en la numeración (#15 o consecutivo final en carpeta)."
   },
   "documentos": [
     {

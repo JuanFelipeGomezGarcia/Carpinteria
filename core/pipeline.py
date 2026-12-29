@@ -304,18 +304,22 @@ def _ensamblar_y_auditar_desde_clasificaciones(
             for pg, _ in inst_items:
                 paginas_por_archivo_final[pg.global_index] = nombre_arch
 
-    # Agrupar y deduplicar Otros documentos.pdf
+    # Agrupar y deduplicar Otros documentos (siempre al final de la numeración consecutiva)
     otros_id = catalogo["otros_documentos"]["id"]
     otros_raw = sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index)
     otros_items, advs_otros = deduplicar_otros_documentos(
         otros_raw, omitidas_out=paginas_omitidas
     )
     advertencias_generales.extend(advs_otros)
+    otros_arch_final: str | None = None
     if otros_items:
-        otros_arch = catalogo["otros_documentos"]["nombre_archivo"]
-        archivos_a_generar.append((otros_id, otros_arch, otros_items))
+        num_carpeta += 1
+        otros_arch_final = _renombrar_con_numero_carpeta(
+            catalogo["otros_documentos"]["nombre_archivo"], num_carpeta
+        )
+        archivos_a_generar.append((otros_id, otros_arch_final, otros_items))
         for pg, _ in otros_items:
-            paginas_por_archivo_final[pg.global_index] = otros_arch
+            paginas_por_archivo_final[pg.global_index] = otros_arch_final
 
     # Cuadre financiero: suma de egresos (#11) vs valor del contrato
     validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
@@ -395,9 +399,7 @@ def _ensamblar_y_auditar_desde_clasificaciones(
         total_paginas_entrada=len(pages),
         documentos_auditoria=auditorias,
         otros_documentos_paginas=len(otros_items),
-        otros_documentos_archivo=(
-            catalogo["otros_documentos"]["nombre_archivo"] if otros_items else None
-        ),
+        otros_documentos_archivo=otros_arch_final,
         paginas_rotadas_total=rotadas_total,
         llamadas_ollama_clasificacion=llamadas_ollama_clasif,
         llamadas_ollama_firmas=llamadas_ollama_firmas,
@@ -502,17 +504,20 @@ def _asegurar_fuentes_respaldadas(
 def _inferir_doc_id_por_nombre_archivo(nombre_archivo: str, catalogo: dict[str, Any]) -> str | None:
     """
     Deduce el doc_id de un archivo ya organizado a partir de su nombre base,
-    soportando numeración corrida cuando faltaron documentos previos (ej. '2 Orden de pago 1.pdf').
+    soportando numeración corrida cuando faltaron documentos previos (ej. '2 Orden de pago 1.pdf'
+    o '15 Otros documentos.pdf' / '14 Otros documentos.pdf' / 'Otros documentos.pdf').
     """
     nom_low = nombre_archivo.strip().lower()
-    otros_nom = str(catalogo["otros_documentos"]["nombre_archivo"]).strip().lower()
-    if nom_low == otros_nom:
-        return str(catalogo["otros_documentos"]["id"])
-
     # Quitar número inicial y extensión .pdf (y posible sufijo ' 1', ' 2' de múltiples instancias)
     stem = nom_low[:-4] if nom_low.endswith(".pdf") else nom_low
     stem_sin_num = re.sub(r"^\d+\s+", "", stem).strip()
     stem_sin_inst = re.sub(r"\s+\d+$", "", stem_sin_num).strip()
+
+    otros_nom = str(catalogo["otros_documentos"]["nombre_archivo"]).strip().lower()
+    otros_stem = otros_nom[:-4] if otros_nom.endswith(".pdf") else otros_nom
+    otros_sin_num = re.sub(r"^\d+\s+", "", otros_stem).strip()
+    if nom_low == otros_nom or stem_sin_num == otros_sin_num:
+        return str(catalogo["otros_documentos"]["id"])
 
     for d in catalogo["documentos"]:
         base_arch = str(d["nombre_archivo"]).strip().lower()
@@ -661,7 +666,9 @@ def cargar_reporte_desde_carpeta_organizada(
         auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
 
     otros_id = catalogo["otros_documentos"]["id"]
-    otros_pags = sum(len(v) for v in grupos_instancias.get(otros_id, {}).values())
+    otros_map = grupos_instancias.get(otros_id, {})
+    otros_pags = sum(len(v) for v in otros_map.values())
+    otros_arch_cargado = next(iter(otros_map.keys()), None) if otros_pags > 0 else None
     validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
 
     notificar(1.0, "Contrato cargado.")
@@ -672,9 +679,7 @@ def cargar_reporte_desde_carpeta_organizada(
         total_paginas_entrada=len(pages),
         documentos_auditoria=auditorias,
         otros_documentos_paginas=otros_pags,
-        otros_documentos_archivo=(
-            catalogo["otros_documentos"]["nombre_archivo"] if otros_pags > 0 else None
-        ),
+        otros_documentos_archivo=otros_arch_cargado,
         paginas_rotadas_total=0,
         llamadas_ollama_clasificacion=0,
         llamadas_ollama_firmas=0,
@@ -1035,6 +1040,14 @@ def cargar_reporte_desde_ultimo_respaldo(
         sorted(grupos_raw.get(otros_id, []), key=lambda x: x[0].global_index),
         omitidas_out=paginas_omitidas,
     )
+    otros_arch_resp: str | None = None
+    if otros_items:
+        num_carpeta += 1
+        otros_arch_resp = _renombrar_con_numero_carpeta(
+            catalogo["otros_documentos"]["nombre_archivo"], num_carpeta
+        )
+        for pg, _ in otros_items:
+            paginas_por_archivo[pg.global_index] = otros_arch_resp
     validacion_fin = validar_valores_egresos_vs_contrato(instancias_por_doc)
 
     notificar(1.0, "Respaldo original cargado.")
@@ -1045,9 +1058,7 @@ def cargar_reporte_desde_ultimo_respaldo(
         total_paginas_entrada=len(pages),
         documentos_auditoria=auditorias,
         otros_documentos_paginas=len(otros_items),
-        otros_documentos_archivo=(
-            catalogo["otros_documentos"]["nombre_archivo"] if otros_items else None
-        ),
+        otros_documentos_archivo=otros_arch_resp,
         paginas_rotadas_total=sum(1 for p in pages if p.rotation_applied % 360 != 0),
         llamadas_ollama_clasificacion=0,
         llamadas_ollama_firmas=0,

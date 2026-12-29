@@ -128,7 +128,7 @@ def run_tests() -> None:
         assert "1 Orden de pago 2.pdf" in gen1
         assert "1 Orden de pago 3.pdf" in gen1
         assert "1 Orden de pago 4.pdf" not in gen1
-        assert "Otros documentos.pdf" in gen1
+        assert "2 Otros documentos.pdf" in gen1
 
         # Localizar la página que cayó en Otros documentos
         pags_otros = [pg for pg, clf in rep1.paginas_clasificadas if clf.doc_id == "otros_documentos"]
@@ -215,7 +215,7 @@ def run_tests() -> None:
         dir3.mkdir(parents=True, exist_ok=True)
         _crear_orden_pago_numerada(orden_base, dir3 / "1 Orden de pago.pdf", "030", "$ 1.000.000,00")
         _crear_formato_desconocido_orden_pago(
-            dir3 / "Otros documentos.pdf", "031", "$ 2.000.000,00", "2026-05-02"
+            dir3 / "2 Otros documentos.pdf", "031", "$ 2.000.000,00", "2026-05-02"
         )
 
         # Cargar en frío desde la carpeta ya organizada (con numeración corrida '1 Orden de pago.pdf')
