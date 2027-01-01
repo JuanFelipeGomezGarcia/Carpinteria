@@ -345,13 +345,22 @@ def run_tests() -> None:
 
     by_id5b = {d.doc_id: d for d in rep5b.documentos_auditoria}
     d14 = by_id5b["liberacion_saldos"]
-    print(f"  Doc #14: págs={d14.paginas_encontradas} cumple={d14.cumple_todo} firmas={[(f.rol, f.estado) for f in d14.firmas]}")
+    print(
+        f"  Doc #14: págs={d14.paginas_encontradas} n_cto={d14.numero_contrato_detectado} "
+        f"coincide={d14.contrato_coincide} cumple={d14.cumple_todo} "
+        f"firmas={[(f.rol, f.estado) for f in d14.firmas]}"
+    )
     assert d14.encontrado is True
     assert d14.paginas_encontradas == 2
-    assert d14.cumple_todo is True, f"Doc 14 debió cumplir todo: {d14.resumen_estado_corto}"
+    assert all(f.estado == "FIRMADO" for f in d14.firmas)
+    # El PDF de muestra #14 pertenece al Contrato N° 004 -> dentro de Contrato 14 debe marcar contrato_coincide=False
+    assert d14.numero_contrato_detectado == "4"
+    assert d14.contrato_coincide is False
+    assert d14.cumple_todo is False
+    assert by_id5b["cdp"].numero_contrato_detectado == "14" and by_id5b["cdp"].cumple_todo is True
     assert by_id5b["cdp"].paginas_encontradas == 1  # No duplicó nada desde _originales!
-    assert by_id5b["rp"].paginas_encontradas == 1
-    assert by_id5b["acta_inicio"].cumple_todo is True
+    assert by_id5b["rp"].paginas_encontradas == 1 and by_id5b["rp"].numero_contrato_detectado == "14"
+    assert by_id5b["acta_inicio"].cumple_todo is True and by_id5b["acta_inicio"].numero_contrato_detectado == "14"
     print(">>> TEST 5 & 6 PASADOS AL 100% <<<")
 
     # =========================================================================

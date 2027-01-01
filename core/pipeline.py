@@ -396,7 +396,14 @@ def _ensamblar_y_auditar_desde_clasificaciones(
                 firmas_doc.append(sig_res)
 
         reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
-        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+        auditorias.append(
+            evaluar_documento(
+                doc_spec,
+                instancias,
+                firmas_doc,
+                contrato_esperado=getattr(validacion_ctx, "contrato_esperado", None),
+            )
+        )
 
     # Paso 5: Ensamblar los PDFs finales sin pérdida (incluso si algún doc tiene faltantes o le falta firma)
     notificar(0.92, "Generando PDFs organizados y renombrados...")
@@ -682,7 +689,14 @@ def cargar_reporte_desde_carpeta_organizada(
                     )
                 )
         reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
-        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+        auditorias.append(
+            evaluar_documento(
+                doc_spec,
+                instancias,
+                firmas_doc,
+                contrato_esperado=getattr(validacion_ctx, "contrato_esperado", None),
+            )
+        )
 
     otros_id = catalogo["otros_documentos"]["id"]
     otros_map = grupos_instancias.get(otros_id, {})
@@ -1005,7 +1019,14 @@ def cargar_reporte_desde_ultimo_respaldo(
         raw_items = grupos_raw.get(did, [])
         if not raw_items:
             instancias_por_doc[did] = []
-            auditorias.append(evaluar_documento(doc_spec, [], []))
+            auditorias.append(
+                evaluar_documento(
+                    doc_spec,
+                    [],
+                    [],
+                    contrato_esperado=getattr(validacion_ctx, "contrato_esperado", None),
+                )
+            )
             continue
         num_carpeta += 1
         if doc_spec.get("permite_multiples", False):
@@ -1052,7 +1073,14 @@ def cargar_reporte_desde_ultimo_respaldo(
                     )
                 )
         reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
-        auditorias.append(evaluar_documento(doc_spec, instancias, firmas_doc))
+        auditorias.append(
+            evaluar_documento(
+                doc_spec,
+                instancias,
+                firmas_doc,
+                contrato_esperado=getattr(validacion_ctx, "contrato_esperado", None),
+            )
+        )
 
     otros_id = catalogo["otros_documentos"]["id"]
     otros_items, _ = deduplicar_otros_documentos(
@@ -1195,7 +1223,12 @@ def reordenar_paginas_archivo(
                 )
 
         reverificar_secciones_faltantes_con_rapidocr(doc_spec, instancias)
-        nueva_aud = evaluar_documento(doc_spec, instancias, firmas_doc)
+        nueva_aud = evaluar_documento(
+            doc_spec,
+            instancias,
+            firmas_doc,
+            contrato_esperado=report.validacion_contexto.contrato_esperado,
+        )
         report.documentos_auditoria = [
             nueva_aud if d.doc_id == doc_id else d for d in report.documentos_auditoria
         ]

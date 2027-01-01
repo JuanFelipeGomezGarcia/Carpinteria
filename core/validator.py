@@ -80,6 +80,10 @@ class DocumentAudit:
     firmas: list[SignatureCheckResult] = field(default_factory=list)
     paginas_rotadas: int = 0
     uso_ollama: bool = False
+    numero_contrato_esperado: str | None = None
+    numero_contrato_detectado: str | None = None
+    numeros_contrato_encontrados: list[str] = field(default_factory=list)
+    contrato_coincide: bool = True
 
     @property
     def tiene_problemas(self) -> bool:
@@ -87,13 +91,15 @@ class DocumentAudit:
             return self.obligatorio
         if self.alerta_paginas or self.secciones_faltantes:
             return True
+        if not self.contrato_coincide:
+            return True
         if any(f.estado != "FIRMADO" for f in self.firmas):
             return True
         return False
 
     @property
     def cumple_todo(self) -> bool:
-        """Check verde: encontrado + todas las hojas/secciones + todas las firmas válidas."""
+        """Check verde: encontrado + todas las hojas/secciones + N° contrato coincide + todas las firmas válidas."""
         return self.encontrado and not self.tiene_problemas
 
     @property
@@ -101,6 +107,10 @@ class DocumentAudit:
         if not self.encontrado:
             return "Falta el documento" if self.obligatorio else "Opcional (no incluido)"
         problemas: list[str] = []
+        if not self.contrato_coincide:
+            det = self.numero_contrato_detectado or "N/D"
+            esp = self.numero_contrato_esperado or "?"
+            problemas.append(f"N° contrato {det} ≠ {esp}")
         if self.alerta_paginas:
             problemas.append(self.alerta_paginas)
         firmas_mal = [f for f in self.firmas if f.estado != "FIRMADO"]
@@ -165,6 +175,13 @@ class ContractReport:
         return [
             d for d in self.documentos_auditoria
             if d.encontrado and (d.alerta_paginas or d.secciones_faltantes)
+        ]
+
+    @property
+    def documentos_con_alerta_contrato(self) -> list[DocumentAudit]:
+        return [
+            d for d in self.documentos_auditoria
+            if d.encontrado and not d.contrato_coincide
         ]
 
     @property
@@ -664,12 +681,103 @@ def validar_valores_egresos_vs_contrato(
     )
 
 
+DOCS_TITULO_CONSECUTIVO_PROPIO = {
+    "acta_recibido",
+    "orden_pago",
+    "egreso",
+    "liberacion_saldos",
+}
+
+
+def extraer_numero_contrato_de_documento(
+    doc_id: str,
+    instancias: list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]],
+) -> tuple[str | None, list[str]]:
+    """
+    Extrae el número de contrato detectado en un documento específico (o en cada una de
+    sus instancias si es múltiple: #9, #10, #11).
+
+    - En documentos cuyo título tiene consecutivo propio (#9, #10, #11, #14), ignora el
+      número del título y lee únicamente el número de contrato en tabla/cuerpo
+      ('N° CONTRATO 014', 'CONTRATO N° 004 DE LA VIGENCIA 2026').
+    - En los demás documentos (#1..#8, #12, #13), combina título (tolerante a OCR tipo
+      "N' 014 ot 2026") y menciones explícitas de 'N° CONTRATO'.
+
+    Retorna `(texto_resumen, lista_numeros_unicos_ordenados)`.
+    """
+    numeros_por_instancia: list[str] = []
+
+    for _, items_inst in instancias:
+        votos: Counter[str] = Counter()
+        for pg, _ in items_inst:
+            raw_title = pg.title_text or pg.header_text or ""
+            raw_full = pg.full_text or ""
+            norm_title = normalize_text(raw_title)
+            norm_full = normalize_text(raw_full)
+            comp_title = compact_normalize(raw_title)
+
+            # 1. Fila de tabla 'N° CONTRATO  014' (señal más confiable en #3, #6, #8, #9, #10, #11, #14)
+            for num in re.findall(r"N[°ºO\.\'´`]?\s*CONTRATO\s*[:\-\s]*0*(\d{1,5})\b", norm_full):
+                if 0 < int(num) < 2000:
+                    votos[str(int(num))] += 5
+
+            # 2. Frase explícita 'CONTRATO N° 014 DE 2026' o 'CONTRATO N° 004 DE LA VIGENCIA 2026'
+            for num in re.findall(
+                r"CONTRATO\s+(?:NO?\.?|N[°ºO\.\'´`]?|#)\s*0*(\d{1,5})\s+(?:DE|DEL|OT|0E|0T)\s+(?:LA\s+VIGENCIA\s+)?20\d{2}\b",
+                norm_full,
+            ):
+                if 0 < int(num) < 2000:
+                    votos[str(int(num))] += 4
+
+            # 3. Título del documento (solo cuando el título lleva el N° del contrato, NO en #9/#10/#11/#14)
+            if doc_id not in DOCS_TITULO_CONSECUTIVO_PROPIO:
+                for num in re.findall(
+                    r"(?:CONTRATO|PRESUPUESTAL|CONVENIENCIA|CONTRACTUAL|RESOLUCION|ADJUDICACION|SUPERVISION|INICIO|LIQUIDACION)\s*"
+                    r"(?:NO?\.?|N[°ºO\.\'´`]?|#)?\s*0*(\d{1,5})\s*(?:DE|DEL|OT|0E|0T)\s*20\d{2}\b",
+                    norm_title,
+                ):
+                    if 0 < int(num) < 2000:
+                        votos[str(int(num))] += 4
+
+                # Versión compacta (por si OCR pegó espacios: 'PRESUPUESTALN014DE2026')
+                for num in re.findall(
+                    r"(?:CONTRATO|PRESUPUESTAL|CONVENIENCIA|CONTRACTUAL|RESOLUCION|ADJUDICACION|SUPERVISION|INICIO|LIQUIDACION)"
+                    r"N[°ºO\.]?0*(\d{1,5})(?:DE|OT)20\d{2}",
+                    comp_title,
+                ):
+                    if 0 < int(num) < 2000:
+                        votos[str(int(num))] += 3
+
+            # 4. Respaldo en cuerpo para 'CONTRATO N° 014' (sin año pegado)
+            for num in re.findall(
+                r"\bCONTRATO\s+(?:NO\.?|N[°ºO\.\'´`])\s*0*(\d{1,5})\b",
+                norm_full,
+            ):
+                if 0 < int(num) < 2000:
+                    votos[str(int(num))] += 2
+
+        if votos:
+            # Si una instancia solo tiene 1 número o uno claramente dominante, tomar ese;
+            # si dentro de un mismo documento multipágina se mezclaron 2 contratos distintos con fuerza, conservar ambos.
+            top_n, top_v = votos.most_common(1)[0]
+            numeros_por_instancia.append(top_n)
+            for otro_n, otro_v in votos.most_common()[1:]:
+                if otro_v >= 4 and otro_v >= top_v * 0.4:
+                    numeros_por_instancia.append(otro_n)
+
+    unicos = list(dict.fromkeys(numeros_por_instancia))
+    if not unicos:
+        return None, []
+    return ", ".join(unicos), unicos
+
+
 def evaluar_documento(
     doc_spec: dict[str, Any],
     instancias: list[tuple[str, list[tuple[PageInfo, ClassificationResult]]]],
     firmas_doc: list[SignatureCheckResult],
+    contrato_esperado: str | None = None,
 ) -> DocumentAudit:
-    """Evalúa completitud de páginas, secciones y firmas de un documento oficial (o sus múltiples instancias)."""
+    """Evalúa completitud de páginas, secciones, N° de contrato y firmas de un documento oficial."""
     num = int(doc_spec["numero"])
     doc_id = doc_spec["id"]
     obligatorio = bool(doc_spec.get("obligatorio", True))
@@ -687,6 +795,8 @@ def evaluar_documento(
             paginas_esperadas_min=pmin,
             paginas_esperadas_max=pmax,
             instancias_cantidad=0,
+            numero_contrato_esperado=contrato_esperado,
+            contrato_coincide=True,
         )
 
     archivos_gen = [nombre_arch for nombre_arch, _ in instancias]
@@ -696,6 +806,12 @@ def evaluar_documento(
     uso_ollama = any(clf.metodo == "ollama_vision" for _, clf in todos_items) or any(
         f.metodo == "ollama_vision" for f in firmas_doc
     )
+
+    num_cto_txt, nums_cto = extraer_numero_contrato_de_documento(doc_id, instancias)
+    if contrato_esperado and nums_cto:
+        contrato_coincide = all(n == contrato_esperado for n in nums_cto)
+    else:
+        contrato_coincide = True
 
     secciones_faltantes: list[str] = []
     alerta_paginas: str | None = None
@@ -751,6 +867,10 @@ def evaluar_documento(
         firmas=firmas_doc,
         paginas_rotadas=rotadas,
         uso_ollama=uso_ollama,
+        numero_contrato_esperado=contrato_esperado,
+        numero_contrato_detectado=num_cto_txt,
+        numeros_contrato_encontrados=nums_cto,
+        contrato_coincide=contrato_coincide,
     )
 
 

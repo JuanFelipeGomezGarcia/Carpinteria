@@ -612,21 +612,34 @@ def _render_tabla_checklist(report: ContractReport) -> None:
 
         if not d.encontrado and not d.obligatorio:
             estado_badge = _badge_html("Opcional", "muted")
+            cto_html = '<span style="color:#64748B;">—</span>'
             hojas_txt = "—"
             firmas_html = '<span style="color:#64748B;">—</span>'
             obs = "No incluido en este contrato"
         elif not d.encontrado:
             estado_badge = _badge_html("Faltante", "err")
+            cto_html = '<span style="color:#64748B;">—</span>'
             hojas_txt = "0"
             firmas_html = '<span style="color:#64748B;">—</span>'
             obs = "No se encontró el archivo"
         else:
             if d.cumple_todo:
                 estado_badge = _badge_html("Cumple", "ok")
+            elif not d.contrato_coincide:
+                estado_badge = _badge_html("Otro contrato", "err")
             elif any(f.estado == "SIN_FIRMA" for f in d.firmas):
                 estado_badge = _badge_html("Sin firma", "err")
             else:
                 estado_badge = _badge_html("Revisar", "warn")
+
+            if d.numero_contrato_detectado:
+                if d.contrato_coincide:
+                    cto_html = _badge_html(d.numero_contrato_detectado, "ok")
+                else:
+                    esp_txt = f" ≠ {d.numero_contrato_esperado}" if d.numero_contrato_esperado else ""
+                    cto_html = _badge_html(f"{d.numero_contrato_detectado}{esp_txt}", "err")
+            else:
+                cto_html = _badge_html("N/D", "muted")
 
             hojas_txt = str(d.paginas_encontradas)
             if d.alerta_paginas or d.secciones_faltantes:
@@ -649,6 +662,10 @@ def _render_tabla_checklist(report: ContractReport) -> None:
             partes_obs: list[str] = []
             if not d.obligatorio:
                 partes_obs.append("Opcional incluido")
+            if not d.contrato_coincide:
+                partes_obs.append(
+                    f"N° contrato {d.numero_contrato_detectado} no coincide con carpeta ({d.numero_contrato_esperado})"
+                )
             if d.paginas_rotadas:
                 partes_obs.append(f"{d.paginas_rotadas} pág. enderezada(s)")
             if d.alerta_paginas:
@@ -662,6 +679,7 @@ def _render_tabla_checklist(report: ContractReport) -> None:
             f'<td class="num">{d.numero}</td>'
             f'<td class="nowrap-cell"><strong>{_esc(archivos_col)}</strong></td>'
             f'<td class="nowrap-cell">{estado_badge}</td>'
+            f'<td class="num">{cto_html}</td>'
             f'<td class="num">{_esc(hojas_txt)}</td>'
             f"<td>{firmas_html}</td>"
             f'<td class="wrap-cell">{_esc(obs)}</td>'
@@ -675,6 +693,7 @@ def _render_tabla_checklist(report: ContractReport) -> None:
         '<th class="num">#</th>'
         "<th>Documento</th>"
         "<th>Estado</th>"
+        '<th class="num">N° Contrato</th>'
         '<th class="num">Hojas</th>'
         "<th>Firmas</th>"
         "<th>Observaciones</th>"
@@ -1201,6 +1220,7 @@ def _mostrar_reporte(
     faltantes = len(report.documentos_faltantes)
     alertas_pags = len(report.documentos_con_alerta_paginas)
     alertas_firmas = len(report.alertas_firmas)
+    alertas_cto = len(report.documentos_con_alerta_contrato)
     total_ollama = report.llamadas_ollama_clasificacion + report.llamadas_ollama_firmas
 
     st.markdown(
@@ -1210,7 +1230,7 @@ def _mostrar_reporte(
                 ("Docs faltantes", str(faltantes), "val-err" if faltantes > 0 else "val-ok"),
                 ("Alertas páginas", str(alertas_pags), "val-warn" if alertas_pags > 0 else "val-ok"),
                 ("Alertas firmas", str(alertas_firmas), "val-err" if alertas_firmas > 0 else "val-ok"),
-                ("Hojas enderezadas", str(report.paginas_rotadas_total), ""),
+                ("Otro N° contrato", str(alertas_cto), "val-err" if alertas_cto > 0 else "val-ok"),
                 ("Tiempo", f"{report.duracion_segundos:.1f} s", ""),
             ]
         ),
@@ -1218,11 +1238,11 @@ def _mostrar_reporte(
     )
 
     # 2. Estado general y avisos de contexto (no bloquean)
-    if faltantes == 0 and alertas_pags == 0 and alertas_firmas == 0:
+    if faltantes == 0 and alertas_pags == 0 and alertas_firmas == 0 and alertas_cto == 0:
         st.markdown(
             _alert_html(
                 "Expediente completo",
-                "Todos los documentos obligatorios (y opcionales incluidos) están completos, ordenados, con todas sus hojas y firmas.",
+                "Todos los documentos obligatorios (y opcionales incluidos) están completos, ordenados, con N° de contrato coincidente, todas sus hojas y firmas.",
                 "ok",
             ),
             unsafe_allow_html=True,
@@ -1232,7 +1252,8 @@ def _mostrar_reporte(
             _alert_html(
                 "Organizado con novedades",
                 f"Los documentos encontrados quedaron ordenados con numeración consecutiva en la carpeta. "
-                f"Pendientes por revisar: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas y {alertas_firmas} alerta(s) de firmas.",
+                f"Pendientes por revisar: {faltantes} faltante(s), {alertas_pags} alerta(s) de páginas, "
+                f"{alertas_firmas} alerta(s) de firmas y {alertas_cto} con N° de contrato distinto.",
                 "info",
             ),
             unsafe_allow_html=True,
@@ -1575,6 +1596,8 @@ def _render_tablero_lote(
                 warns.append("Vigencia no coincide")
             if vc.warning_contrato:
                 warns.append("N° contrato no coincide")
+            elif rep.documentos_con_alerta_contrato:
+                warns.append(f"{len(rep.documentos_con_alerta_contrato)} doc(s) con otro N° contrato")
             if rep.validacion_financiera.estado == "NO_CUADRA":
                 warns.append("Descuadre egresos vs. contrato")
             if rep.archivos_no_soportados:
